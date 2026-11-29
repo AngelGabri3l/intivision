@@ -37,6 +37,8 @@ services:
       - MP_PAYER_EMAIL_PRUEBA=${MP_PAYER_EMAIL_PRUEBA:-}
       - SUSCRIPCIONES_CICLO=${SUSCRIPCIONES_CICLO:-1}   # 0 apaga la renovación automática (solo para pruebas)
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}            # orígenes extra permitidos para el video en vivo; normalmente vacío
+      - PLATAFORMA_TELEGRAM_CHAT=${PLATAFORMA_TELEGRAM_CHAT:-}   # tu chat (escribe /miid al bot): avisos de registros con botón Suspender
+      - REGISTRO_ABIERTO=${REGISTRO_ABIERTO:-1}         # 1 = cualquiera crea su comunidad en /registro (se activa con su primer pago)
     volumes:
       - ./config.yaml:/app/config.yaml:ro    
       - ./events:/app/events                  

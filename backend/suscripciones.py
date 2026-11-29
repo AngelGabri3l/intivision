@@ -213,6 +213,8 @@ def activar_vivienda(cur, user_id, payment_method_id, payment_id, ahora=None, pr
     cur.execute("""INSERT INTO audit_log (actor_type, actor_id, community_id, subject_user_id, action, entity, entity_id)
                    SELECT 'user', u.id, u.community_id, u.id, 'subscription_premium', 'payment', %s FROM users u WHERE u.id = %s""",
                 (payment_id, user_id))
+    from backend import comunidades
+    comunidades.activar_si_pago(cur, user_id=user_id)          # una comunidad registrada por su cuenta se activa con su primer pago
 
 
 def activar_comunidad(cur, community_id, user_id, payment_method_id, ahora=None, provider="pasarela_simulada", provider_ref=None, dias=None):
@@ -223,6 +225,8 @@ def activar_comunidad(cur, community_id, user_id, payment_method_id, ahora=None,
     cur.execute("UPDATE communities SET plan_code = 'premium' WHERE id = %s", (community_id,))
     cur.execute("""INSERT INTO audit_log (actor_type, actor_id, community_id, action, entity, entity_id)
                    VALUES ('user', %s, %s, 'community_premium', 'community', %s)""", (user_id, community_id, str(community_id)))
+    from backend import comunidades
+    comunidades.activar_si_pago(cur, community_id=community_id)
 
 
 def comprobante(cur, user, pid) -> dict | None:
@@ -589,6 +593,8 @@ def registrar_cuota(cur, autorizado_id: str) -> str:
                                              paid_at, provider, provider_ref)
                        VALUES (%s, %s, %s, %s, 'premium', %s, %s, 'succeeded', 'Mercado Pago', %s, now(), 'mercadopago', %s)""",
                     (pid, sub["user_id"], sub["community_id"], sub["scope"], "alta" if primera else "renovacion", monto, recibo, pre_id))
+        from backend import comunidades
+        comunidades.activar_si_pago(cur, community_id=sub["community_id"])     # primer cobro real: activa una comunidad pendiente
         if primera:                                        # el primer cobro aprobado confirma el período completo
             cur.execute(f"""UPDATE {tabla} SET status = 'active', renewal_attempts = 0, current_period_start = now(),
                                    current_period_end = now() + make_interval(days => %s) WHERE id = %s""", (PERIODO_DIAS, sub["id"]))

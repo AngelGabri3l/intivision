@@ -22,7 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend import db, auth, cameras, pages, alerts, sources, ingest_media, live, pwa  # noqa: E402
 from backend import hitl, dashboard, mapa, planes, evidencia_premium, suscripciones, mercadopago, cuenta, acceso, personas, descripciones  # noqa: E402
-from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas  # noqa: E402
+from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas, comunidades  # noqa: E402
 from backend.pages import fill  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -463,6 +463,10 @@ def login_submit(request: Request, identifier: str = Form(""), password: str = F
         # puede averiguar qué cuentas existen probando nombres.
         log.warning("Acceso fallido desde %s (%s).", ip, "cuenta bloqueada" if motivo == "locked" else "credenciales")
         return render_login(MENSAJE_ACCESO, 401, "error", identifier)
+    with db.cursor() as cur:
+        cur.execute("SELECT status FROM communities WHERE id = %s", (user["community_id"],))
+        if (cur.fetchone() or {}).get("status") == "suspendida":     # contraseña correcta: se puede decir el motivo
+            return render_login("Tu comunidad está suspendida. Escríbenos para revisarlo.", 403, "error", identifier)
     token = auth.create_session(user["id"], ip, request.headers.get("user-agent"), role=user["role"])
     log.info("Inicio de sesión de %s desde %s.", user["id"], ip)
     response = RedirectResponse("/", status_code=303)
@@ -843,6 +847,134 @@ def regla_decidir(regla_id: int, accion: str, request: Request, user: dict = Dep
     except aprendizaje.ErrorRegla:
         return _camera_not_found(user)
     return RedirectResponse(f"/cameras/{camara}?m=regla_{accion}", status_code=303)
+
+
+# ---------------------- registro de comunidades, bienvenida, mini PC, mi comunidad y mi perfil ----------------------
+
+def _registro_page(datos=None, error=None, status=200):
+    with db.cursor() as cur:
+        lista = comunidades.distritos(cur)
+    return HTMLResponse(pages.render_registro(lista, datos, error, comunidades.registro_abierto()), status_code=status, headers=_PAGINA_PRIVADA)
+
+
+@app.get("/registro", response_class=HTMLResponse)
+def registro_page():
+    return _registro_page()
+
+
+@app.post("/registro", response_class=HTMLResponse)
+def registro_crear(request: Request, comunidad: str = Form(""), tipo: str = Form("cuadra"), distrito: str = Form(""), nombre: str = Form(""),
+                   email: str = Form(""), telefono: str = Form(""), clave: str = Form(""), confirmacion: str = Form(""), acepta: str = Form(""),
+                   sitio_web: str = Form("")):
+    """Crea la comunidad (pendiente de pago) y su administración, y abre la sesión. Sin aprobación manual: la activa el primer pago."""
+    ip = auth.client_ip(request)
+    datos = {"comunidad": comunidad, "tipo": tipo, "distrito": distrito, "nombre": nombre, "email": email, "telefono": telefono,
+             "clave": clave, "confirmacion": confirmacion, "acepta": acepta, "sitio_web": sitio_web}
+    try:
+        with db.cursor() as cur:
+            nuevo = comunidades.registrar(cur, datos, auth._clean_ip(ip))
+    except comunidades.ErrorComunidad as e:
+        visibles = {k: v for k, v in datos.items() if k not in ("clave", "confirmacion", "sitio_web")}   # la contraseña nunca vuelve a la página
+        return _registro_page(visibles, e.mensaje, 422)
+    sesion = auth.create_session(nuevo["id"], ip, request.headers.get("user-agent"), role=nuevo["role"])
+    response = RedirectResponse("/bienvenida", status_code=303)
+    auth.set_session_cookie(response, request, sesion, nuevo["role"])
+    return response
+
+
+@app.get("/bienvenida", response_class=HTMLResponse)
+def bienvenida_page(request: Request, user: dict = Depends(auth.require_admin)):
+    with db.cursor() as cur:
+        e = comunidades.estado(cur, user["community_id"])
+        cur.execute("""SELECT 1 FROM notification_channels WHERE user_id = %s AND kind = 'telegram' AND verified_at IS NOT NULL""", (user["id"],))
+        telegram = cur.fetchone() is not None
+    return HTMLResponse(pwa.inject(pages.render_bienvenida(user, e, telegram), request.state.csp_nonce), headers={"Cache-Control": "no-store"})
+
+
+MINIPC_NOTICES = {"revocada": ("ok", "Mini PC revocada: ya no puede conectarse.")}
+
+
+def _minipc_response(request, user, notice=None, token=None, pc=None, status=200):
+    with db.cursor() as cur:
+        e, lista = comunidades.estado(cur, user["community_id"]), comunidades.mini_pcs(cur, user)
+    html = pages.render_minipc(user, e, lista, notice, token, pc, _base_publica(request) if token else "")
+    return HTMLResponse(pwa.inject(html, request.state.csp_nonce), status_code=status,
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/admin/minipc", response_class=HTMLResponse)
+def minipc_page(request: Request, m: str = "", user: dict = Depends(auth.require_admin)):
+    return _minipc_response(request, user, MINIPC_NOTICES.get(m))
+
+
+@app.post("/admin/minipc", response_class=HTMLResponse)
+def minipc_agregar(request: Request, nombre: str = Form(""), user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            pc, token = comunidades.agregar_mini_pc(cur, user, nombre)
+    except comunidades.ErrorComunidad as e:
+        return _minipc_response(request, user, ("error", e.mensaje), status=422)
+    return _minipc_response(request, user, ("ok", "Mini PC registrada."), token, pc)
+
+
+@app.post("/admin/minipc/{device_id}/{accion}", response_class=HTMLResponse)
+def minipc_accion(device_id: str, accion: str, request: Request, user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            if accion == "regenerar":
+                pc, token = comunidades.regenerar_token(cur, user, device_id)
+            elif accion == "revocar":
+                comunidades.revocar(cur, user, device_id)
+                pc = token = None
+            else:
+                raise comunidades.ErrorComunidad("Acción no válida.")
+    except comunidades.ErrorComunidad as e:
+        return _minipc_response(request, user, ("error", e.mensaje), status=422)
+    if token:
+        return _minipc_response(request, user, ("ok", "Token regenerado: el anterior dejó de servir."), token, pc)
+    return RedirectResponse("/admin/minipc?m=revocada", status_code=303)
+
+
+@app.get("/mi-comunidad", response_class=HTMLResponse)
+def mi_comunidad_page(request: Request, m: str = "", user: dict = Depends(auth.require_admin)):
+    with db.cursor() as cur:
+        e = comunidades.estado(cur, user["community_id"])
+    notice = ("ok", "Cambios guardados.") if m == "ok" else None
+    return HTMLResponse(pwa.inject(pages.render_mi_comunidad(user, e, notice), request.state.csp_nonce), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/mi-comunidad", response_class=HTMLResponse)
+def mi_comunidad_guardar(request: Request, nombre: str = Form(""), tipo: str = Form("cuadra"), user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            comunidades.actualizar_comunidad(cur, user, nombre, tipo)
+    except comunidades.ErrorComunidad as e:
+        with db.cursor() as cur:
+            est = comunidades.estado(cur, user["community_id"])
+        return HTMLResponse(pwa.inject(pages.render_mi_comunidad(user, est, ("error", e.mensaje)), request.state.csp_nonce), status_code=422)
+    return RedirectResponse("/mi-comunidad?m=ok", status_code=303)
+
+
+@app.get("/mi-perfil", response_class=HTMLResponse)
+def mi_perfil_page(request: Request, m: str = "", user: dict = Depends(auth.current_user)):
+    with db.cursor() as cur:
+        p = comunidades.perfil(cur, user)
+    notice = ("ok", "Cambios guardados.") if m == "ok" else None
+    return HTMLResponse(pwa.inject(pages.render_mi_perfil(user, p, notice), request.state.csp_nonce), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/mi-perfil", response_class=HTMLResponse)
+def mi_perfil_guardar(request: Request, nombre: str = Form(""), telefono: str = Form(""), email: str = Form(""), clave: str = Form(""),
+                      user: dict = Depends(auth.current_user)):
+    try:
+        with db.cursor() as cur:
+            comunidades.actualizar_perfil(cur, user, nombre, telefono, email, clave)
+    except comunidades.ErrorComunidad as e:
+        with db.cursor() as cur:
+            p = comunidades.perfil(cur, user)
+        return HTMLResponse(pwa.inject(pages.render_mi_perfil(user, dict(p, full_name=nombre or p["full_name"]), ("error", e.mensaje)),
+                                       request.state.csp_nonce), status_code=422)
+    return RedirectResponse("/mi-perfil?m=ok", status_code=303)
 
 
 # ---------------------- cuadras aliadas ----------------------

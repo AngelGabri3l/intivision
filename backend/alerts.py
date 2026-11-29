@@ -283,6 +283,10 @@ def handle_update(update):
         return
     texto = (msg.get("text") or "").strip()
     comando = texto.split(maxsplit=1)[0] if texto else ""
+    if comando == "/miid" or comando.startswith("/miid@"):
+        _reply(chat["id"], f"El identificador de este chat es {chat['id']}. Para recibir los avisos de la plataforma, ponlo en "
+                           "PLATAFORMA_TELEGRAM_CHAT del servidor.")
+        return
     if comando == "/modo" or comando.startswith("/modo@"):
         partes = texto.split(maxsplit=1)
         threading.Thread(target=_modo_telegram, args=(chat["id"], partes[1] if len(partes) > 1 else ""), daemon=True).start()
@@ -750,6 +754,11 @@ def handle_callback(cb):
                 log.warning("No se pudo responder al botón: %s", ex.description)
 
     chat = (cb.get("message") or {}).get("chat") or {}
+    if str(cb.get("data") or "").startswith("cs:"):            # «Suspender» una comunidad: solo desde el chat de la plataforma
+        from backend import comunidades
+        hecho = comunidades.suspender_desde_telegram(chat.get("id"), (cb.get("from") or {}).get("id"), chat.get("type"), str(cb["data"])[3:])
+        responder("Comunidad suspendida." if hecho else "Esa acción no es válida.", True)
+        return
     m = _RV.match(str(cb.get("data") or ""))
     if (m is None or chat.get("type") != "private" or chat.get("id") is None
             or str((cb.get("from") or {}).get("id")) != str(chat["id"])):

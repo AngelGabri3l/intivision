@@ -86,6 +86,29 @@ def create_community(args):
     print("Comunidad creada." if row else "Esa comunidad ya existía; no se cambió nada.")
 
 
+def suspender_comunidad(args):
+    from backend import comunidades
+    with db.cursor() as cur:
+        cid = community_id(cur, args.community_slug)
+        print("Comunidad suspendida: sus sesiones se cerraron y sus mini PC ya no se aceptan." if comunidades.suspender(cur, cid, "terminal")
+              else "Esa comunidad ya estaba suspendida.")
+
+
+def reactivar_comunidad(args):
+    from backend import comunidades
+    with db.cursor() as cur:
+        cid = community_id(cur, args.community_slug)
+        print("Comunidad reactivada." if comunidades.reactivar(cur, cid) else "Esa comunidad no estaba suspendida.")
+
+
+def limites_comunidad(args):
+    with db.cursor() as cur:
+        cid = community_id(cur, args.community_slug)
+        cur.execute("UPDATE communities SET max_edge_devices = %s, max_people = %s WHERE id = %s",
+                    (None if args.sin_limites else args.mini_pc, None if args.sin_limites else args.personas, cid))
+    print("Límites actualizados." if not args.sin_limites else "La comunidad quedó sin límites.")
+
+
 def list_communities(args):
     with db.cursor() as cur:
         cur.execute("""SELECT c.slug, c.name, d.name AS distrito,
@@ -497,6 +520,18 @@ def main():
 
     p = sub.add_parser("list-communities")
     p.set_defaults(fn=list_communities)
+    p = sub.add_parser("suspender-comunidad", help="Suspende una comunidad: cierra sus sesiones y deja de aceptar sus mini PC")
+    p.add_argument("--community-slug", required=True)
+    p.set_defaults(fn=suspender_comunidad)
+    p = sub.add_parser("reactivar-comunidad", help="Quita la suspensión de una comunidad")
+    p.add_argument("--community-slug", required=True)
+    p.set_defaults(fn=reactivar_comunidad)
+    p = sub.add_parser("limites-comunidad", help="Cambia cuántas mini PC y personas puede tener una comunidad")
+    p.add_argument("--community-slug", required=True)
+    p.add_argument("--mini-pc", type=int, default=1)
+    p.add_argument("--personas", type=int, default=5)
+    p.add_argument("--sin-limites", action="store_true", help="Quita los límites")
+    p.set_defaults(fn=limites_comunidad)
 
     p = sub.add_parser("create-user")
     p.add_argument("--community-slug", required=True)

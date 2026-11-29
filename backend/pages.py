@@ -115,6 +115,9 @@ def menu_usuario(user, active) -> str:
             + (enlace("/modos", "Modo de la casa", "modos") if user.get("role") in ("resident", "community_admin") else "")
             + enlace("/asistente", "Pregúntale a tus cámaras", "asistente") + enlace("/comunicados", "Comunicados", "comunicados")
             + (enlace("/aliadas", "Cuadras aliadas", "aliadas") if user.get("role") == "community_admin" else "")
+            + (enlace("/admin/minipc", "Mini PC", "minipc") + enlace("/mi-comunidad", "Mi comunidad", "mi-comunidad")
+               if user.get("role") == "community_admin" else "")
+            + enlace("/mi-perfil", "Mi perfil", "mi-perfil")
             + enlace("/cuenta/contrasena", "Cambiar contraseña", "cuenta")
             + enlace("/alerts#titulo-seguridad", "Seguridad de tu cuenta")
             + '<form method="post" action="/logout"><button class="menu-usuario__salir" type="submit">Cerrar sesión</button></form>'
@@ -1241,3 +1244,130 @@ def render_aliadas(user, conf, cercanas, vinculos, notice=None) -> str:
     return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>Cuadras aliadas · INTIVISION</title>"),
                 nav=nav(user, "aliadas"), descripcion="Coopera con las cuadras vecinas: ambas aceptan la alianza y cada aviso lo decide una persona.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=config, secciones=secciones)
+
+
+
+# ------------------------------------------------------------------ registro de comunidades, bienvenida, mini PC, mi comunidad y mi perfil
+
+def render_registro(distritos, datos=None, error=None, abierto=True) -> str:
+    """Página pública: crear una comunidad y su cuenta de administración (usa el mismo marco que «Recuperar contraseña»)."""
+    from backend import comunidades
+    d = datos or {}
+    if not abierto:
+        cuerpo = ('<div class="analisis__texto"><h1 class="analisis__titulo pixel" id="titulo-acceso">Registro cerrado por ahora</h1>'
+                  '<p class="analisis__descripcion">Escríbenos y creamos tu comunidad. <a href="/login">Volver a iniciar sesión</a>.</p></div>')
+    else:
+        def campo(nombre, etiqueta, tipo="text", auto="off", requerido=True, extra=""):
+            return (f'<div class="campo"><label class="campo__etiqueta" for="{nombre}">{etiqueta}</label>'
+                    f'<input class="campo__entrada" id="{nombre}" name="{nombre}" type="{tipo}" autocomplete="{auto}" value="{esc(d.get(nombre, ""))}"'
+                    f'{" required" if requerido else ""}{extra}></div>')
+        tipos = "".join(f'<option value="{k}"{" selected" if d.get("tipo", "cuadra") == k else ""}>{v}</option>' for k, v in comunidades.TIPOS.items())
+        opciones = "".join(f'<option value="{esc(x["ubigeo"])}"{" selected" if d.get("distrito") == x["ubigeo"] else ""}>'
+                           f'{esc(x["name"])}{" (Callao)" if x["department"] == "Callao" else ""}</option>' for x in distritos)
+        cuerpo = ('<div class="analisis__texto"><h1 class="analisis__titulo pixel" id="titulo-acceso">Crea tu comunidad</h1>'
+                  '<p class="analisis__descripcion">Para un hogar, una cuadra o un condominio. Después de crearla eliges tu plan: con el primer '
+                  'pago tu comunidad queda activa y puedes registrar tu mini PC e invitar a tu familia o tus vecinos.</p></div>'
+                  '<form class="formulario" method="post" action="/registro" autocomplete="off">'
+                  + campo("comunidad", "Nombre de tu comunidad", extra=' maxlength="80" placeholder="Ej.: Cuadra 5 de Los Pinos"')
+                  + f'<div class="campo"><label class="campo__etiqueta" for="tipo">Es un</label><select class="campo__entrada" id="tipo" name="tipo">{tipos}</select></div>'
+                  + f'<div class="campo"><label class="campo__etiqueta" for="distrito">Distrito</label><select class="campo__entrada" id="distrito" name="distrito" required>'
+                    f'<option value="">Elige tu distrito</option>{opciones}</select></div>'
+                  + campo("nombre", "Tu nombre", auto="name", extra=' maxlength="80"')
+                  + campo("email", "Tu correo (será tu usuario)", tipo="email", auto="email", extra=' maxlength="254"')
+                  + campo("telefono", "Tu teléfono (opcional)", tipo="tel", auto="tel", requerido=False, extra=' maxlength="20"')
+                  + _campo_clave("clave", "Elige tu contraseña", "new-password", minimo=True)
+                  + _campo_clave("confirmacion", "Repítela", "new-password", minimo=True) + _reglas_clave()
+                  + '<div style="position:absolute;left:-10000px" aria-hidden="true"><label for="sitio_web">No llenar</label>'
+                    '<input id="sitio_web" name="sitio_web" tabindex="-1" autocomplete="off"></div>'
+                  + '<label style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="acepta" value="1" required style="margin-top:4px">'
+                    '<span class="analisis__descripcion">Acepto que INTIVISION use mis datos para crear y administrar la comunidad, darme acceso a sus '
+                    'cámaras y enviarme alertas, y que una IA describa las fotos de los eventos (con los rostros desenfocados antes de enviarlas). '
+                    'Como administración, me comprometo a invitar solo a personas que estén de acuerdo.</span></label>'
+                  + (_estado_login(error) if error else "")
+                  + '<div><button class="btn" type="submit">Crear mi comunidad</button></div>'
+                    '<p class="analisis__descripcion">¿Ya tienes cuenta? <a href="/login">Inicia sesión</a>.</p></form>')
+    return fill(read_template("recuperar.html"), contenido='<div class="contenedor analisis">' + cuerpo + "</div>").replace(
+        "<title>Recuperar contraseña · INTIVISION</title>", "<title>Crea tu comunidad · INTIVISION</title>", 1)
+
+
+def _pagina(user, activo, titulo, descripcion, cuerpo, notice=None, secciones="") -> str:
+    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", f"<title>{titulo} · INTIVISION</title>"),
+                nav=nav(user, activo), descripcion=descripcion, aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="",
+                invitar=cuerpo, secciones=secciones)
+
+
+def render_bienvenida(user, e, telegram) -> str:
+    from backend import comunidades
+    activa = e["status"] == "activa"
+
+    def paso(hecho, titulo, texto, enlace=None, etiqueta=None):
+        marca = "✅" if hecho else "⬜"
+        boton = f' <a class="btn btn--texto" href="{enlace}">{etiqueta}</a>' if enlace and not hecho else ""
+        return f'<p class="analisis__descripcion">{marca} <strong>{titulo}</strong>: {texto}{boton}</p>'
+    cuerpo = (f'<p class="analisis__descripcion">«{esc(e["name"])}» · {comunidades.TIPOS.get(e["kind"], "Cuadra")} en {esc(e["distrito"] or "")}.</p>'
+              + paso(telegram, "Vincula tu Telegram", "ahí llegan las alertas y los avisos", "/alerts", "Vincular")
+              + paso(activa, "Activa tu comunidad", "elige tu plan; con el primer pago queda activa" if not activa else "activa", "/plan", "Elegir plan")
+              + paso(e["mini_pc"] > 0, "Registra tu mini PC", "crea su token y ponlo en la mini PC", "/admin/minipc" if activa else None,
+                     "Agregar mini PC")
+              + paso(e["personas"] > 1, "Invita a tu familia o tus vecinos", "desde «Personas»", "/admin/personas" if activa else None, "Invitar"))
+    if e["status"] == "suspendida":
+        cuerpo = '<p class="analisis__descripcion">Tu comunidad está suspendida. Escríbenos para revisarlo.</p>'
+    return _pagina(user, "bienvenida", "Bienvenida", "Tu comunidad en cuatro pasos.", cuerpo)
+
+
+def render_minipc(user, e, lista, notice=None, token=None, pc=None, base="") -> str:
+    """Mini PC de la comunidad. El token aparece UNA sola vez, justo después de crearlo o regenerarlo."""
+    partes = []
+    if token:
+        partes.append('<div class="visibilidad"><p class="visibilidad__texto"><strong>Token de «' + esc(pc["name"]) + '»: cópialo ahora, no se '
+                      'volverá a mostrar.</strong></p><pre class="respuesta-ia" style="user-select:all">' + esc(token) + '</pre>'
+                      '<p class="visibilidad__texto">En la mini PC, dentro de la carpeta <code>edge</code>, el archivo <code>.env</code> debe decir:</p>'
+                      f'<pre class="respuesta-ia">SERVER_URL={esc(base)}\nEDGE_TOKEN={esc(token)}</pre>'
+                      '<p class="visibilidad__texto">No lo envíes por chat ni lo subas a git. Si se pierde, regenéralo aquí.</p></div>')
+    if e["status"] != "activa":
+        partes.append('<p class="analisis__descripcion">Para registrar una mini PC, primero activa tu comunidad en <a href="/plan">Mi plan</a>.</p>')
+    else:
+        limite = e["limite_mini_pc"]
+        partes.append('<form method="post" action="/admin/minipc" class="form-columna"><label for="nombre-pc">Nombre de la mini PC</label>'
+                      '<input id="nombre-pc" name="nombre" maxlength="40" placeholder="mini-pc-1" required>'
+                      '<div><button class="btn" type="submit">Agregar mini PC</button></div>'
+                      + (f'<p class="analisis__descripcion">Tu comunidad puede tener hasta {limite} mini PC.</p>' if limite else "") + '</form>')
+    filas = []
+    for p in lista:
+        estado = {"active": "Activa", "pending": "Pendiente", "revoked": "Revocada"}.get(p["status"], p["status"])
+        visto = suscripciones_fecha(p["last_seen_at"]) if p["last_seen_at"] else "nunca"
+        acciones = "" if p["status"] == "revoked" else (
+            f'<form method="post" action="/admin/minipc/{esc(p["id"])}/regenerar" style="display:inline"><button class="btn btn--texto" type="submit">Regenerar token</button></form> '
+            f'<form method="post" action="/admin/minipc/{esc(p["id"])}/revocar" style="display:inline"><button class="btn btn--texto" type="submit">Revocar</button></form>')
+        filas.append(f'<tr><td>{esc(p["name"])}</td><td>{estado}</td><td>{esc(p["version"] or "")}</td><td>{visto}</td><td>{acciones}</td></tr>')
+    tabla = ('<div class="tabla-personas__envoltura"><table class="tabla-personas"><thead><tr><th>Mini PC</th><th>Estado</th><th>Versión</th>'
+             '<th>Última conexión</th><th></th></tr></thead><tbody>' + "".join(filas) + "</tbody></table></div>") if filas else \
+        '<p class="analisis__descripcion">Todavía no hay mini PC registradas.</p>'
+    return _pagina(user, "minipc", "Mini PC", "Cada mini PC se conecta con su propio token.", "".join(partes), notice,
+                   _seccion("lista-minipc", "Tus mini PC", tabla))
+
+
+def render_mi_comunidad(user, e, notice=None) -> str:
+    from backend import comunidades
+    tipos = "".join(f'<option value="{k}"{" selected" if e["kind"] == k else ""}>{v}</option>' for k, v in comunidades.TIPOS.items())
+    estado = {"activa": "Activa", "pendiente_pago": "Pendiente de pago", "suspendida": "Suspendida"}.get(e["status"], e["status"])
+    limites = (f'{e["mini_pc"]} de {e["limite_mini_pc"]} mini PC · {e["personas"]} de {e["limite_personas"]} personas'
+               if e["limite_mini_pc"] else "Sin límites")
+    cuerpo = (f'<p class="analisis__descripcion">Estado: <strong>{estado}</strong> · Distrito: {esc(e["distrito"] or "")} · {limites}.</p>'
+              '<form method="post" action="/mi-comunidad" class="form-columna">'
+              f'<label for="nombre">Nombre</label><input id="nombre" name="nombre" maxlength="80" value="{esc(e["name"])}" required>'
+              f'<label for="tipo">Es un</label><select id="tipo" name="tipo">{tipos}</select>'
+              '<div><button class="btn" type="submit">Guardar</button></div></form>'
+              '<p class="analisis__descripcion">La ubicación y las alianzas con cuadras vecinas están en «Cuadras aliadas».</p>')
+    return _pagina(user, "mi-comunidad", "Mi comunidad", "Los datos de tu comunidad.", cuerpo, notice)
+
+
+def render_mi_perfil(user, p, notice=None) -> str:
+    cuerpo = ('<form method="post" action="/mi-perfil" class="form-columna">'
+              f'<label for="nombre">Nombre</label><input id="nombre" name="nombre" maxlength="80" value="{esc(p["full_name"])}" required autocomplete="name">'
+              f'<label for="telefono">Teléfono</label><input id="telefono" name="telefono" maxlength="20" value="{esc(p["phone"] or "")}" autocomplete="tel">'
+              f'<label for="email">Correo (tu usuario para entrar)</label><input id="email" name="email" type="email" maxlength="254" value="{esc(p["email"] or "")}" autocomplete="email">'
+              '<label for="clave">Contraseña actual (solo si cambias tu correo)</label>'
+              '<input id="clave" name="clave" type="password" maxlength="1024" autocomplete="current-password">'
+              '<div><button class="btn" type="submit">Guardar</button></div></form>')
+    return _pagina(user, "mi-perfil", "Mi perfil", "Tus datos de contacto.", cuerpo, notice)

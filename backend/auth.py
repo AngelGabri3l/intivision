@@ -198,9 +198,9 @@ def user_from_token(token: Optional[str]) -> Optional[dict]:
     with db.cursor() as cur:
         cur.execute(
             """SELECT u.id, u.community_id, u.role, u.full_name, s.created_at, now() AS ahora
-               FROM sessions s JOIN users u ON u.id = s.user_id
+               FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN communities c ON c.id = u.community_id
                WHERE s.token_hash = %s AND s.revoked_at IS NULL
-                 AND s.expires_at > now() AND u.status = 'active'""",
+                 AND s.expires_at > now() AND u.status = 'active' AND coalesce(c.status, 'activa') <> 'suspendida'""",
             (_token_hash(token),))
         row = cur.fetchone()
     if not row:
@@ -321,6 +321,7 @@ def edge_from_token(token: Optional[str]) -> Optional[dict]:
     with db.cursor() as cur:
         cur.execute("""UPDATE edge_devices SET last_seen_at = now()
                        WHERE token_hash = %s AND status = 'active'
+                         AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.id = edge_devices.community_id AND c.status = 'suspendida')
                        RETURNING id, community_id""", (_token_hash(token),))
         row = cur.fetchone()
     return dict(row) if row else None

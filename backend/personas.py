@@ -77,6 +77,10 @@ def _camaras_propias(cur, dueno_id, ids) -> list[str]:
 
 def invitar(cur, actor, nombre, email, phone, rol, camaras=None):
     """Crea la invitación. Devuelve (id, token). El token se muestra una sola vez a quien invita."""
+    from backend import comunidades
+    problema = comunidades.problema_para_invitar(cur, actor["community_id"])      # comunidad pendiente de pago o con el cupo lleno
+    if problema:
+        raise ErrorPersonas(problema, "limite", 403)
     nombre = " ".join((nombre or "").split())[:120]
     if not nombre:
         raise ErrorPersonas("Escribe el nombre de la persona.")

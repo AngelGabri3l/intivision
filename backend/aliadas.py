@@ -28,6 +28,14 @@ def _vencer(cur):
     cur.execute("UPDATE community_links SET status = 'vencida' WHERE status = 'pendiente' AND expires_at <= now()")
 
 
+def _activa(cur, user):
+    from backend import comunidades
+    try:
+        comunidades.exigir_activa(cur, user["community_id"], "usar las cuadras aliadas")
+    except comunidades.ErrorComunidad as e:
+        raise ErrorAlianza(e.mensaje) from None
+
+
 def _solo_admin(user):
     if user["role"] != "community_admin":
         raise ErrorAlianza("Solo la administración gestiona las cuadras aliadas.")
@@ -90,6 +98,7 @@ def _admins(cur, community_id):
 def solicitar(cur, user, destino) -> list:
     """Pide una alianza. Devuelve [(user_id, texto)] para avisar a la otra administración."""
     _solo_admin(user)
+    _activa(cur, user)
     if destino not in {c["id"] for c in cercanas(cur, user)}:
         raise ErrorAlianza("Esa comunidad no está disponible para alianzas dentro de tu radio.")
     cur.execute("""SELECT count(*) AS n FROM community_links WHERE from_community = %s AND created_at > now() - interval '1 day'""",
@@ -164,6 +173,7 @@ def vinculos(cur, user) -> dict:
 def avisar(cur, user, texto: str) -> dict:
     """Aviso MANUAL y solo de texto a la administración y los vigilantes de cada cuadra aliada."""
     _solo_admin(user)
+    _activa(cur, user)
     texto = " ".join((texto or "").split())
     if not 5 <= len(texto) <= 280:
         raise ErrorAlianza("Escribe el aviso (entre 5 y 280 caracteres).")
