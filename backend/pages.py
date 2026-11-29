@@ -112,7 +112,9 @@ def menu_usuario(user, active) -> str:
             f'<div class="menu-usuario__cabecera"><strong>{esc(nombre)}</strong><span>{role_text(user)}</span></div>'
             + (enlace("/plan", "Mi plan", "plan") + enlace("/familia", "Mi familia", "familia")
                if user.get("role") in ("resident", "community_admin") else "")
+            + (enlace("/modos", "Modo de la casa", "modos") if user.get("role") in ("resident", "community_admin") else "")
             + enlace("/asistente", "Pregúntale a tus cámaras", "asistente") + enlace("/comunicados", "Comunicados", "comunicados")
+            + (enlace("/aliadas", "Cuadras aliadas", "aliadas") if user.get("role") == "community_admin" else "")
             + enlace("/cuenta/contrasena", "Cambiar contraseña", "cuenta")
             + enlace("/alerts#titulo-seguridad", "Seguridad de tu cuenta")
             + '<form method="post" action="/logout"><button class="menu-usuario__salir" type="submit">Cerrar sesión</button></form>'
@@ -167,6 +169,49 @@ def count_text(n, singular, plural) -> str:
 
 # ------------------------------------------------------------------ tarjetas
 
+def ajuste_block(r) -> str:
+    """Si un modo o una regla cambió el nivel, se dice: transparencia sobre por qué avisó o no avisó."""
+    if not r.get("adjusted_by"):
+        return ""
+    return (f'<p class="evento__ia"><span class="evento__ia-rotulo">Nivel ajustado</span>Por {esc(r["adjusted_by"])}; '
+            f'la mini PC lo había marcado como {esc(r.get("level_original") or "")}.</p>')
+
+
+MOTIVOS_TEXTO = {"mascota": "Mascota", "actividad_vecinal": "Actividad vecinal", "clima": "Clima", "otro": "Otro"}
+
+
+def falsa_block(r) -> str:
+    """Marcar una falsa alarma con su motivo (el dueño, o el administrador en zonas comunes sin revisión pendiente)."""
+    if r.get("discard_reason"):
+        return f'<p class="evento__ia-aviso">Falsa alarma · {esc(MOTIVOS_TEXTO.get(r["discard_reason"], ""))}</p>'
+    if not r.get("_puede_marcar") or r.get("status") != "sin verificar" or r.get("en_revision") or not r.get("id"):
+        return ""
+    opciones = "".join(f'<option value="{k}">{v}</option>' for k, v in MOTIVOS_TEXTO.items())
+    return (f'<form class="evento__falsa" method="post" action="/events/{esc(r["id"])}/falsa-alarma">'
+            f'<label class="solo-lectores" for="motivo-{esc(r["id"])}">Motivo</label><select id="motivo-{esc(r["id"])}" name="motivo">{opciones}</select>'
+            '<button class="btn btn--texto" type="submit">Fue una falsa alarma</button></form>')
+
+
+def reglas_block(reglas) -> str:
+    """Las reglas que propuso el sistema para esta cámara: aceptar, rechazar o revertir (nunca se aplican solas)."""
+    if not reglas:
+        return ""
+    from backend import aprendizaje
+    filas = []
+    for r in reglas:
+        texto = aprendizaje.descripcion(r)
+        if r["status"] == "sugerida":
+            acciones = (f'<form method="post" action="/reglas/{r["id"]}/aceptar" style="display:inline"><button class="btn" type="submit">Aceptar</button></form> '
+                        f'<form method="post" action="/reglas/{r["id"]}/rechazar" style="display:inline"><button class="btn btn--texto" type="submit">Rechazar</button></form>')
+            estado = "Sugerencia"
+        else:
+            acciones = f'<form method="post" action="/reglas/{r["id"]}/revertir" style="display:inline"><button class="btn btn--texto" type="submit">Revertir</button></form>'
+            estado = f"Activa hasta el {suscripciones_fecha(r['expires_at'])}"
+        filas.append(f'<div class="visibilidad"><p class="visibilidad__texto"><strong>{estado}:</strong> {esc(texto)}. '
+                     'Las posturas y las armas siempre avisan.</p>' + acciones + '</div>')
+    return "".join(filas)
+
+
 def sos_link(r) -> str:
     return (f'<a class="evento__sos" href="/sos?evento={esc(r["id"])}">🚨 Pedir ayuda a la comunidad</a>'
             if r.get("_puede_sos") and r.get("id") else "")
@@ -186,7 +231,7 @@ def event_card(r, show_owner) -> str:
             f'<span class="evento__puntaje">Puntaje {esc(r["score"])}</span></div>'
             f'<div class="evento__motivo">{esc(r["reasons"])}</div>'
             f'<div class="evento__meta"><span class="evento__origen">{esc(origen)}</span><span>{seg}</span>'
-            f'<span>{format_when(r["created_at"])}</span></div>{linea}{ia_block(r)}{video_block(r)}{zip_link(r)}{sos_link(r)}</div></div>')
+            f'<span>{format_when(r["created_at"])}</span></div>{linea}{ajuste_block(r)}{ia_block(r)}{video_block(r)}{zip_link(r)}{sos_link(r)}{falsa_block(r)}</div></div>')
 
 
 def ia_block(r) -> str:
@@ -326,7 +371,7 @@ def ia_control(user, cam) -> str:
             f'<button class="btn btn--texto" type="submit">{"Desactivar en esta cámara" if activa else "Activar en esta cámara"}</button></form>')
 
 
-def render_camera(user, cam, events, nivel, desde, hasta, limite, has_more, message=None, nonce="", ubicacion=None, texto="") -> str:
+def render_camera(user, cam, events, nivel, desde, hasta, limite, has_more, message=None, nonce="", ubicacion=None, texto="", reglas=None) -> str:
     es_dueno = cam["user_id"] == user["id"]
     admin = user["role"] == "community_admin"
     filtrando = bool(nivel or desde or hasta or texto)
@@ -355,7 +400,7 @@ def render_camera(user, cam, events, nivel, desde, hasta, limite, has_more, mess
                        'Este acceso queda registrado.</p>')
     else:
         visibilidad = ""
-    visibilidad += ia_control(user, cam)
+    visibilidad += ia_control(user, cam) + reglas_block(reglas)
 
     opciones = "".join(f'<option value="{n}"{" selected" if n == nivel else ""}>{n.capitalize()}</option>'
                        for n in cameras.LEVELS)
@@ -375,7 +420,8 @@ def render_camera(user, cam, events, nivel, desde, hasta, limite, has_more, mess
 
     if events:
         puede_sos = (cam["kind"] == "private" and es_dueno) or (cam["kind"] == "common" and user["role"] in ("community_admin", "guard"))
-        lista = "".join(event_card(dict(e, _puede_sos=puede_sos), False) for e in events)
+        puede_marcar = (cam["kind"] == "private" and es_dueno) or (cam["kind"] == "common" and user["role"] == "community_admin")
+        lista = "".join(event_card(dict(e, _puede_sos=puede_sos, _puede_marcar=puede_marcar), False) for e in events)
     else:
         lista = ('<div class="vacio"><p class="vacio__titulo">'
                  + ("Ningún evento coincide con el filtro" if filtrando else "Esta cámara aún no tiene eventos")
@@ -1058,7 +1104,7 @@ def render_comunicados(user, lista, notice=None, borrador=None, alcances=None, i
                 estado = '<p class="tarjeta-comunicado__meta">Sin atender todavía</p>'
             extra = foto + estado
         clase = " tarjeta-comunicado--sos" if kind == "sos" else ""
-        titulo = ("🚨 " if kind == "sos" else "✅ " if kind == "sos_atendido" else "") + esc(c["title"])
+        titulo = ("🚨 " if kind == "sos" else "✅ " if kind == "sos_atendido" else "🏘️ " if kind == "aliada" else "") + esc(c["title"])
         tarjetas.append(f'<article class="tarjeta-comunicado{clase}"><h3>{titulo}</h3><span class="tarjeta-comunicado__meta">{meta}'
                         + (' <span class="marca-ia">redactado con IA</span>' if c["ai_assisted"] else "")
                         + f'</span><p class="tarjeta-comunicado__cuerpo">{_parrafos(c["body"])}</p>{extra}</article>')
@@ -1103,3 +1149,95 @@ def render_asistente(user, limite, usadas, recientes, notice=None, pregunta="", 
     return fill(read_template("asistente.html"), nav=nav(user, "asistente"),
                 descripcion="Pregunta en tus palabras. Respondo solo con lo que puedes ver en INTIVISION; nunca cambio nada.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=formulario, secciones=secciones)
+
+
+
+# ------------------------------------------------------------------ modos operativos
+
+def _estado_modo(m, alcance) -> str:
+    from backend import modos
+    if not m:
+        return '<p class="analisis__descripcion">Estado actual: <strong>normal</strong>.</p>'
+    return (f'<form method="post" action="/modos/normal" class="form-columna"><p class="analisis__descripcion">Estado actual: '
+            f'<strong>modo {modos.NOMBRE[m["mode"]]}</strong> hasta el {esc(modos.hora_lima(m["ends_at"]))}: {esc(modos.EXPLICA[m["mode"]])}.</p>'
+            f'<input type="hidden" name="alcance" value="{alcance}"><div><button class="btn" type="submit">Volver a normal</button></div></form>')
+
+
+def _form_modo(modo, opciones, etiqueta) -> str:
+    from backend import modos
+    sel = "".join(f'<option value="{v}">{t}</option>' for v, t in opciones)
+    return (f'<form method="post" action="/modos" class="form-columna"><input type="hidden" name="modo" value="{modo}">'
+            f'<label for="v-{modo}"><strong>{modos.NOMBRE[modo]}</strong>: {esc(modos.EXPLICA[modo])}. {etiqueta}</label>'
+            f'<select id="v-{modo}" name="valor">{sel}</select><div><button class="btn" type="submit">Activar {modos.NOMBRE[modo]}</button></div></form>')
+
+
+def render_modos(user, casa, comun, notice=None) -> str:
+    partes = []
+    if user.get("role") in ("resident", "community_admin"):
+        partes.append('<h2 class="historial__titulo"><span class="pixel">Tu casa</span></h2>' + _estado_modo(casa, "vivienda")
+                      + _form_modo("visita", [("2h", "2 horas"), ("4h", "4 horas"), ("6h", "6 horas"), ("12h", "12 horas")], "¿Por cuánto tiempo?")
+                      + _form_modo("vacaciones", [("1d", "1 día"), ("3d", "3 días"), ("7d", "7 días"), ("14d", "14 días"), ("30d", "30 días"),
+                                                  ("60d", "60 días")], "¿Cuántos días?"))
+    if user.get("role") == "community_admin":
+        partes.append('<h2 class="historial__titulo"><span class="pixel">Zonas comunes</span></h2>' + _estado_modo(comun, "comunidad")
+                      + _form_modo("evento", [("2h", "2 horas"), ("4h", "4 horas"), ("8h", "8 horas"), ("24h", "24 horas")], "¿Por cuánto tiempo?")
+                      + _form_modo("mantenimiento", [("1h", "1 hora"), ("2h", "2 horas"), ("4h", "4 horas"), ("8h", "8 horas"), ("12h", "12 horas")],
+                                   "¿Por cuánto tiempo?"))
+    elif comun:
+        from backend import modos
+        partes.append(f'<p class="analisis__descripcion">Zonas comunes: modo {modos.NOMBRE[comun["mode"]]} hasta el {esc(modos.hora_lima(comun["ends_at"]))}.</p>')
+    cuerpo = "".join(partes) + ('<p class="analisis__descripcion">Las posturas (caída, manos arriba, trepar) y las armas siempre avisan, en '
+                                'cualquier modo. Cada modo vence solo. Tu modo no se comparte con nadie. También por Telegram: /modo</p>')
+    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>Modo de la casa · INTIVISION</title>"),
+                nav=nav(user, "modos"), descripcion="Dile al sistema lo que pasa en casa para que avise mejor.",
+                aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=cuerpo, secciones="")
+
+
+
+# ------------------------------------------------------------------ cuadras aliadas
+
+def render_aliadas(user, conf, cercanas, vinculos, notice=None) -> str:
+    def boton(accion, lid, texto, clase="btn btn--texto"):
+        return (f'<form method="post" action="/aliadas/{lid}/{accion}" style="display:inline">'
+                f'<button class="{clase}" type="submit">{texto}</button></form>')
+    radios = "".join(f'<option value="{r}"{" selected" if conf["alliance_radius_m"] == r else ""}>{r / 1000:g} km</option>' for r in (500, 1000, 1500, 2000))
+    lat = "" if conf["center_lat"] is None else f'{float(conf["center_lat"]):.6f}'
+    lng = "" if conf["center_lng"] is None else f'{float(conf["center_lng"]):.6f}'
+    config = ('<form method="post" action="/aliadas/config" class="form-columna">'
+              '<label style="display:flex;gap:10px;align-items:flex-start;color:inherit">'
+              f'<input type="checkbox" name="visible" value="1"{" checked" if conf["alliance_visible"] else ""} style="margin-top:4px">'
+              '<span><strong>Visible para alianzas.</strong> Otras cuadras cercanas podrán encontrar a la tuya por su nombre y una distancia '
+              'aproximada, nunca su ubicación exacta, personas ni cámaras.</span></label>'
+              f'<label for="radio">Radio de búsqueda</label><select id="radio" name="radio">{radios}</select>'
+              f'<label for="lat">Latitud del centro de tu cuadra</label><input id="lat" name="lat" inputmode="decimal" value="{lat}" placeholder="-12.083000">'
+              f'<label for="lng">Longitud</label><input id="lng" name="lng" inputmode="decimal" value="{lng}" placeholder="-76.938000">'
+              '<div><button class="btn" type="submit">Guardar</button></div></form>')
+    if conf["center_lat"] is None:
+        lista = '<p class="analisis__descripcion">Fija el centro de tu cuadra para buscar cuadras cercanas.</p>'
+    elif not cercanas:
+        lista = '<p class="analisis__descripcion">No hay cuadras visibles para alianzas dentro de tu radio.</p>'
+    else:
+        filas = []
+        for c in cercanas:
+            accion = ("Alianza activa" if c["vinculo"] == "aceptada" else "Solicitud pendiente" if c["vinculo"] == "pendiente"
+                      else "No disponible" if c["vinculo"] == "bloqueada" else
+                      f'<form method="post" action="/aliadas/solicitar/{esc(c["id"])}" style="display:inline"><button class="btn" type="submit">Enviar solicitud</button></form>')
+            filas.append(f'<tr><td>{esc(c["name"])}</td><td>{esc(c["banda"])}</td><td>{accion}</td></tr>')
+        lista = ('<div class="tabla-personas__envoltura"><table class="tabla-personas"><thead><tr><th>Cuadra</th><th>Distancia</th><th></th></tr></thead><tbody>'
+                 + "".join(filas) + "</tbody></table></div>")
+    recibidas = "".join(f'<p>{esc(v["nombre"])} quiere ser tu aliada. ' + boton("aceptar", v["id"], "Aceptar", "btn") + " "
+                        + boton("rechazar", v["id"], "Rechazar") + " " + boton("bloquear", v["id"], "Bloquear") + "</p>" for v in vinculos["recibidas"])
+    enviadas = "".join(f'<p>Esperando respuesta de {esc(v["nombre"])} (vence el {suscripciones_fecha(v["vence"])}).</p>' for v in vinculos["enviadas"])
+    aliadas = "".join(f'<p>🤝 {esc(v["nombre"])} ' + boton("revocar", v["id"], "Revocar alianza") + "</p>" for v in vinculos["aliadas"])
+    aviso = ('<form method="post" action="/aliadas/avisar" class="form-columna"><label for="texto">Avisar a tus cuadras aliadas</label>'
+             '<textarea id="texto" name="texto" maxlength="280" placeholder="Ej.: a las 22:40 confirmamos una persona forzando una puerta en el pasaje"></textarea>'
+             '<div><button class="btn" type="submit">Avisar a cuadras aliadas</button></div>'
+             '<p class="analisis__descripcion">Solo texto: sin fotos, sin nombres de vecinos ni datos de cámaras. Llega a la administración y los '
+             'vigilantes de cada cuadra aliada.</p></form>') if vinculos["aliadas"] else ""
+    secciones = (_seccion("aliadas-cercanas", "Cuadras cercanas", lista)
+                 + (_seccion("aliadas-recibidas", "Solicitudes recibidas", recibidas) if recibidas else "")
+                 + (_seccion("aliadas-enviadas", "Solicitudes enviadas", enviadas) if enviadas else "")
+                 + _seccion("aliadas-activas", "Tus cuadras aliadas", (aliadas or '<p class="analisis__descripcion">Todavía no tienes aliadas.</p>') + aviso))
+    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>Cuadras aliadas · INTIVISION</title>"),
+                nav=nav(user, "aliadas"), descripcion="Coopera con las cuadras vecinas: ambas aceptan la alianza y cada aviso lo decide una persona.",
+                aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=config, secciones=secciones)

@@ -27,6 +27,7 @@ from . import __version__
 from .capture import Captura, GestorCaptura
 from .analizador import Analizador, MotorNoDisponible, SesionCamara, cargar_motor
 from .armas import DetectorArmas
+from .vehiculos import DetectorVehiculos
 from .cliente import ClienteServidor, ErrorTransitorio, NoAutorizado, Rechazado
 from .cola import ColaLocal
 from .config import ConfigError, cargar
@@ -485,7 +486,10 @@ def cmd_vigilar(args, cfg) -> int:
             analizador = Analizador(lambda: cargar_motor(cfg.engine_config), gestor, remota, cola, enviador, os.path.join(cfg.data_dir, "tmp_evidencia"),
                                     cfg.analysis_fps, cfg.analysis_event_cooldown_s, cfg.analysis_max_gap_s, grabador=grabador,
                                     cargar_preciso=lambda: cargar_motor(cfg.engine_config, {"detector": {"model": cfg.premium_precise_model}}),
-                                    crear_armas=lambda: DetectorArmas(cfg.premium_weapons_model, cfg.premium_weapons_conf))
+                                    crear_armas=lambda: DetectorArmas(cfg.premium_weapons_model, cfg.premium_weapons_conf),
+                                    crear_vehiculos=(lambda: DetectorVehiculos(cfg.vehiculos_model, cfg.vehiculos_conf)) if cfg.vehiculos_enabled else None,
+                                    vehiculos_opc={"cada_n": cfg.vehiculos_cada_n, "detenido_s": cfg.vehiculos_detenido_s,
+                                                   "max_min": cfg.vehiculos_max_min, "peso": cfg.vehiculos_peso})
 
     def al_cambiar(eventos) -> None:
         for ev in eventos:

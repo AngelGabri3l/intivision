@@ -82,6 +82,7 @@
   function fijarEnvio(t, si) {
     t.enviando = si;
     t.bConfirmar.disabled = si; t.bDescartar.disabled = si; t.bSi.disabled = si; t.bNo.disabled = si;
+    t.bMotivos.forEach(function (b) { b.disabled = si; });
   }
   function quitar(id) {
     var t = tarjetas[id];
@@ -97,17 +98,18 @@
   function fallo(t, texto) {
     fijarEnvio(t, false);
     t.panel.hidden = true;
+    t.panelMotivo.hidden = true;
     t.msg.textContent = texto;
   }
 
-  function decidir(t, decision) {
+  function decidir(t, decision, motivo) {
     if (t.enviando) { return; }
     fijarEnvio(t, true);
     t.msg.textContent = "Enviando…";
     fetch("/admin/review/" + encodeURIComponent(t.id), {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify({ decision: decision })
+      body: JSON.stringify(motivo ? { decision: decision, motivo: motivo } : { decision: decision })
     }).then(function (r) {
       return r.json().then(function (d) { return { status: r.status, d: d || {} }; },
                            function () { return { status: r.status, d: {} }; });
@@ -175,6 +177,25 @@
     filaSi.appendChild(t.bNo);
     t.panel.appendChild(filaSi);
     cuerpo.appendChild(t.panel);
+    // Descartar pide el motivo en un toque: con eso el sistema aprende y propone ajustes (aprendizaje por falsas alarmas).
+    t.panelMotivo = el("div", "pend__confirmar");
+    t.panelMotivo.hidden = true;
+    t.panelMotivo.appendChild(el("p", "pend__msg", "¿Por qué es una falsa alarma?"));
+    var filaMotivo = el("div", "pend__botones");
+    t.bMotivos = [["mascota", "Mascota"], ["actividad_vecinal", "Actividad vecinal"], ["clima", "Clima"], ["otro", "Otro"]].map(function (par) {
+      var b = boton(par[1], "btn btn--texto");
+      b.addEventListener("click", function () { decidir(t, "descartar", par[0]); });
+      filaMotivo.appendChild(b);
+      return b;
+    });
+    var bVolver = boton("Cancelar", "btn btn--texto");
+    bVolver.addEventListener("click", function () {
+      if (t.enviando) { return; }
+      t.panelMotivo.hidden = true; t.bConfirmar.disabled = false; t.bDescartar.disabled = false; t.bDescartar.focus();
+    });
+    filaMotivo.appendChild(bVolver);
+    t.panelMotivo.appendChild(filaMotivo);
+    cuerpo.appendChild(t.panelMotivo);
     t.msg = el("p", "pend__msg");
     cuerpo.appendChild(t.msg);
     art.appendChild(cuerpo);
@@ -194,7 +215,11 @@
       t.bConfirmar.focus();
     });
     t.bSi.addEventListener("click", function () { decidir(t, "confirmar"); });
-    t.bDescartar.addEventListener("click", function () { decidir(t, "descartar"); });
+    t.bDescartar.addEventListener("click", function () {
+      if (t.enviando) { return; }
+      t.panelMotivo.hidden = false; t.bConfirmar.disabled = true; t.bDescartar.disabled = true;
+      t.bMotivos[0].focus();
+    });
     pintarReloj(t);
     return t;
   }

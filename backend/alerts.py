@@ -210,9 +210,25 @@ _REPLIES = {
 }
 _HELP = ("Este bot envía las alertas de INTIVISION. Para vincularlo, abre INTIVISION, entra a Alertas y usa Vincular Telegram.\n"
          "Con el Plan Premium puedes preguntar por tus cámaras: /pregunta ¿pasó algo anoche?\n"
-         "En una emergencia, /sos avisa a toda tu comunidad.")
+         "En una emergencia, /sos avisa a toda tu comunidad. Para viajes o visitas: /modo")
 SOS_CONFIRMAR_S = 120
 _sos_pendientes = {}                                      # chat -> (momento, mensaje): esperan /sos_confirmar
+
+
+def _modo_telegram(chat_id, args):
+    """/modo por Telegram: solo desde un chat vinculado, con los mismos permisos que en la web."""
+    from backend import asistente, modos
+    try:
+        with db.cursor() as cur:
+            user = asistente.usuario_de_chat(cur, chat_id)
+            if user is None:
+                _reply(chat_id, _HELP)
+                return
+            texto = modos.comando(cur, user, args)
+        _reply(chat_id, texto)
+    except Exception:                                      # noqa: BLE001
+        log.exception("Fallo en /modo")
+        _reply(chat_id, "No pude cambiar el modo ahora. Inténtalo desde la aplicación.")
 
 
 def _enviar_sos_telegram(chat_id, mensaje):
@@ -267,6 +283,10 @@ def handle_update(update):
         return
     texto = (msg.get("text") or "").strip()
     comando = texto.split(maxsplit=1)[0] if texto else ""
+    if comando == "/modo" or comando.startswith("/modo@"):
+        partes = texto.split(maxsplit=1)
+        threading.Thread(target=_modo_telegram, args=(chat["id"], partes[1] if len(partes) > 1 else ""), daemon=True).start()
+        return
     if comando == "/sos" or comando.startswith("/sos@"):
         partes = texto.split(maxsplit=1)
         _sos_pendientes[chat["id"]] = (time.monotonic(), partes[1] if len(partes) > 1 else "")
@@ -474,8 +494,11 @@ def build_result_text(d, modo) -> str:
 def _markup(d, botones=True):
     filas = []
     if botones and d.get("audience") == "review" and d.get("event_status") == "sin verificar":
-        filas.append([{"text": "✅ Confirmar", "callback_data": f"rv:{d['event_id']}:c"},
-                      {"text": "🚫 Descartar", "callback_data": f"rv:{d['event_id']}:d"}])
+        filas.append([{"text": "✅ Confirmar", "callback_data": f"rv:{d['event_id']}:c"}])
+        filas.append([{"text": "🚫 Mascota", "callback_data": f"rv:{d['event_id']}:dm"},       # descartar CON el motivo (aprende)
+                      {"text": "🚫 Vecinos", "callback_data": f"rv:{d['event_id']}:dv"},
+                      {"text": "🚫 Clima", "callback_data": f"rv:{d['event_id']}:dc"},
+                      {"text": "🚫 Otro", "callback_data": f"rv:{d['event_id']}:do"}])
     base = _cfg["base_url"]
     if d["camera_id"] and base.startswith("https://"):           # Telegram solo acepta enlaces seguros
         filas.append([{"text": "Ver cámara", "url": f"{base}/cameras/{d['camera_id']}"}])
@@ -617,7 +640,8 @@ def clips_forever(stop):
 
 # ------------------------------------------------------------------ revisión del administrador (H6)
 
-_RV = re.compile(r"^rv:(\d{1,18}):([cd])$")
+_RV = re.compile(r"^rv:(\d{1,18}):(c|d[mvco]?)$")               # «d» solo: botones de mensajes anteriores, sin motivo
+_MOTIVO_BOTON = {"dm": "mascota", "dv": "actividad_vecinal", "dc": "clima", "do": "otro"}
 _SELECT_MENSAJES = """
     SELECT ch.chat_id, d.telegram_message_id AS message_id, d.has_photo, d.audience,
            e.id AS event_id, e.level, e.status AS event_status, e.camera_id::text AS camera_id,
@@ -732,12 +756,13 @@ def handle_callback(cb):
         responder("Esa acción no es válida.")
         return
     decision = "confirmar" if m.group(2) == "c" else "descartar"
+    motivo = _MOTIVO_BOTON.get(m.group(2))
     try:
         admin = _admin_of_chat(chat["id"])
         if admin is None:
             responder("Solo un administrador de la comunidad puede revisar alertas.", True)
             return
-        res = hitl.review_event(admin, int(m.group(1)), decision, "telegram", on_applied=on_review_applied)
+        res = hitl.review_event(admin, int(m.group(1)), decision, "telegram", on_applied=on_review_applied, motivo=motivo)
     except hitl.ReviewError:
         responder("Esa alerta ya no está disponible.", True)           # no existe, o es de otra comunidad: se responde igual
         return

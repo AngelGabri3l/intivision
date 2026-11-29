@@ -20,8 +20,9 @@ from backend import descripciones
 
 log = logging.getLogger("backend.comunicados")
 AUDIENCIAS = {"todos": ("resident", "community_admin", "guard", "family"), "vecinos": ("resident", "family"),
-              "vigilantes": ("guard",), "administradores": ("community_admin",)}
-AUDIENCIA_TEXTO = {"todos": "Toda la comunidad", "vecinos": "Vecinos y familiares", "vigilantes": "Vigilantes", "administradores": "Administradores"}
+              "vigilantes": ("guard",), "administradores": ("community_admin",), "seguridad": ("community_admin", "guard")}
+AUDIENCIA_TEXTO = {"todos": "Toda la comunidad", "vecinos": "Vecinos y familiares", "vigilantes": "Vigilantes", "administradores": "Administradores",
+                   "seguridad": "Administración y vigilantes"}
 MAX_POR_DIA = 10
 MAX_INTENTOS = 3
 
@@ -130,6 +131,8 @@ def texto_telegram(comunidad, titulo, mensaje, autor, kind="comunicado") -> str:
                 + "\n\nSi es una emergencia, llama al 105 (Policía) o al serenazgo de tu distrito.")
     if kind == "sos_atendido":
         return f"✅ SOS atendido · {comunidad}\n\n{mensaje}"
+    if kind == "aliada":
+        return f"🏘️ {titulo}\n\n{mensaje}\n\nRevisa tus cámaras y coordina con tu vigilante."
     return f"📢 Comunicado · {comunidad}\n\n{titulo}\n\n{mensaje}\n\n— {autor or 'La administración'}"
 
 

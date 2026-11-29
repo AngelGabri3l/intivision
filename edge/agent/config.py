@@ -65,6 +65,13 @@ class Config:
     premium_precise_model: str = "yolo11s.pt"   # modelo de personas de las cámaras Premium (más preciso, más lento)
     premium_weapons_model: str | None = None    # pesos entrenados para armas; sin ellos, solo armas blancas (modelo general)
     premium_weapons_conf: float = 0.45          # confianza mínima de una posible arma
+    vehiculos_enabled: bool = False             # señal «vehículo detenido» (sin placas). Apagada hasta medirla con clips reales
+    vehiculos_model: str = "yolo11n.pt"
+    vehiculos_conf: float = 0.45
+    vehiculos_cada_n: int = 5                   # corre en 1 de cada N cuadros analizados (ahorra CPU)
+    vehiculos_detenido_s: float = 120.0         # cuánto tiempo detenido para dar la señal
+    vehiculos_max_min: float = 20.0             # más que esto se considera estacionado
+    vehiculos_peso: int = 2                     # puntos que suma la señal
     server_url: str | None = None       # variable SERVER_URL
     edge_token: str | None = field(default=None, repr=False)    # variable EDGE_TOKEN: nunca se imprime
 
@@ -227,6 +234,24 @@ def cargar(ruta: str | None = None) -> Config:
     cfg.premium_precise_model = prem.get("precise_model") or cfg.premium_precise_model
     cfg.premium_weapons_model = prem.get("weapons_model") or None
     cfg.premium_weapons_conf = _numero(prem, "weapons_conf", cfg.premium_weapons_conf, 0.2, 0.95)
+
+    veh = datos.get("vehiculos") or {}
+    if not isinstance(veh, dict):
+        raise ConfigError("'vehiculos' debe ser un diccionario (enabled, model, conf, cada_n, detenido_s, max_min, peso)")
+    activo = veh.get("enabled", False)
+    if not isinstance(activo, bool):
+        raise ConfigError("'vehiculos.enabled' debe ser true o false")
+    if veh.get("model") is not None and not (isinstance(veh.get("model"), str) and 0 < len(veh["model"]) <= 300):
+        raise ConfigError("'vehiculos.model' debe ser una ruta o un nombre de modelo")
+    cfg.vehiculos_enabled = activo
+    cfg.vehiculos_model = veh.get("model") or cfg.vehiculos_model
+    cfg.vehiculos_conf = _numero(veh, "conf", cfg.vehiculos_conf, 0.2, 0.95)
+    cfg.vehiculos_cada_n = int(_numero(veh, "cada_n", cfg.vehiculos_cada_n, 1, 30, int))
+    cfg.vehiculos_detenido_s = _numero(veh, "detenido_s", cfg.vehiculos_detenido_s, 30, 1800)
+    cfg.vehiculos_max_min = _numero(veh, "max_min", cfg.vehiculos_max_min, 2, 240)
+    cfg.vehiculos_peso = int(_numero(veh, "peso", cfg.vehiculos_peso, 1, 4, int))
+    if cfg.vehiculos_max_min * 60 <= cfg.vehiculos_detenido_s:
+        raise ConfigError("'vehiculos.max_min' debe ser mayor que 'vehiculos.detenido_s'")
 
     asignadas = datos.get("assigned") or []
     if not isinstance(asignadas, list) or not all(isinstance(x, str) and x for x in asignadas):

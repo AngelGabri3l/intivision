@@ -113,6 +113,7 @@ class SesionCamara:
         self.nivel, self.personas, self.puntaje, self.motivos = "-", 0, 0, []
         self.ultimo_cuadro = None
         self.armas = None                               # confirmación de armas (se crea si el plan de la cámara las incluye)
+        self.vehiculos = None                           # vigía de vehículos detenidos (si la función está encendida)
         self._crear()
 
     @staticmethod
@@ -163,6 +164,14 @@ class SesionCamara:
         return self.ms_total / self.analizados if self.analizados else 0.0
 
 
+def _en_horario(horas, ahora=None) -> bool:
+    """¿La hora local está dentro del horario sensible [inicio, fin)? Admite que cruce la medianoche (22 a 6)."""
+    import datetime
+    h = (ahora or datetime.datetime.now()).hour
+    ini, fin = int(horas[0]), int(horas[1])
+    return ini <= h < fin if ini < fin else (h >= ini or h < fin)
+
+
 def evento_a_payload(camera_id: str, ev: dict) -> dict | None:
     """El evento del motor convertido al formato de POST /ingest. None si no tiene lo mínimo."""
     if not isinstance(ev, dict) or ev.get("level") not in NIVELES:
@@ -209,8 +218,13 @@ def foto_del_evento(ruta: str) -> bytes | None:
 # ------------------------------------------------------------------------------------------ el hilo
 class Analizador(threading.Thread):
     def __init__(self, cargar, gestor, config, cola, enviador, dir_tmp: str, fps: float = 3.0, cooldown_s: float = 10.0,
-                 max_gap_s: float = 10.0, reloj=time.monotonic, grabador=None, cargar_preciso=None, crear_armas=None):
+                 max_gap_s: float = 10.0, reloj=time.monotonic, grabador=None, cargar_preciso=None, crear_armas=None,
+                 crear_vehiculos=None, vehiculos_opc=None):
         super().__init__(name="analizador", daemon=True)
+        self._crear_vehiculos = crear_vehiculos  # señal «vehículo detenido» (None = apagada)
+        self.vehiculos_opc = dict(vehiculos_opc or {})
+        self.detector_vehiculos = None
+        self.estado_vehiculos = "sin pedir"
         self._cargar = cargar                    # función sin argumentos: devuelve el motor o lanza MotorNoDisponible
         self.gestor, self.config, self.cola, self.enviador = gestor, config, cola, enviador
         self.dir_tmp, self.fps, self.cooldown_s, self.max_gap_s = dir_tmp, fps, cooldown_s, max_gap_s
@@ -334,6 +348,11 @@ class Analizador(threading.Thread):
         self._tiempos.append(st.ultimo_analisis)
         ev = res.get("event") if isinstance(res, dict) else None
         arma = self._revisar_armas(cam, st, res)
+        veh = self._revisar_vehiculos(st)
+        if veh and ev:
+            ev = self._sumar_vehiculo(ev, res, veh)
+        elif veh:
+            self._encolar_vehiculo(cid, st, res, veh)
         if ev:
             if arma:
                 ev = dict(ev, level="ALTO", score=max(int(ev.get("score") or 0), 9),
@@ -373,6 +392,68 @@ class Analizador(threading.Thread):
             pass
         payload = evento_a_payload(cid, {"level": "ALTO", "score": max(int(res.get("score") or 0), 9), "people": res.get("people") or 1,
                                           "reasons": _motivos(res.get("reasons")) + [f"posible arma ({arma['tipo']})"]})
+        self._encolar_payload(cid, st, payload, foto)
+
+    # --- señal «vehículo detenido» (sin placas), apagada por defecto
+    def _detector_veh(self):
+        if self._crear_vehiculos is None:
+            return None
+        if self.estado_vehiculos == "sin pedir":
+            try:
+                self.detector_vehiculos = self._crear_vehiculos()
+                self.estado_vehiculos = "listo"
+            except Exception as e:                        # noqa: BLE001
+                self.estado_vehiculos = "no disponible"
+                log.warning("no se pudo cargar el detector de vehículos (%s): la señal queda apagada", str(e)[:200])
+        return self.detector_vehiculos if self.estado_vehiculos == "listo" else None
+
+    def _revisar_vehiculos(self, st: SesionCamara):
+        detector = self._detector_veh()
+        if detector is None or st.ultimo_cuadro is None or st.analizados % max(1, int(self.vehiculos_opc.get("cada_n", 5))) != 0:
+            return None
+        if st.vehiculos is None:
+            from .vehiculos import VigiaVehiculos
+            st.vehiculos = VigiaVehiculos(detenido_s=float(self.vehiculos_opc.get("detenido_s", 120)),
+                                          max_s=float(self.vehiculos_opc.get("max_min", 20)) * 60)
+        try:
+            return st.vehiculos.actualizar(detector.detectar(st.ultimo_cuadro), self._reloj())
+        except Exception as e:                            # noqa: BLE001 - un fallo aquí nunca frena el análisis de personas
+            log.warning("fallo al revisar vehículos: %s", str(e)[:200])
+            return None
+
+    def _puntaje_vehiculo(self, res, veh):
+        """Suma la señal al puntaje del cuadro; si no hay personas, el horario sensible se cuenta aquí. Umbrales: MEDIO 3, ALTO 6."""
+        peso = int(self.vehiculos_opc.get("peso", 2))
+        motivos = _motivos(res.get("reasons")) if isinstance(res, dict) else []
+        puntaje = int(res.get("score") or 0) if isinstance(res, dict) else 0
+        horas = self.config.horario_sensible()
+        if horas and "horario sensible" not in motivos and _en_horario(horas):
+            puntaje += 2
+            motivos.append("horario sensible")
+        puntaje += peso
+        motivos.append(f"vehículo detenido {max(1, veh['segundos'] // 60)} min ({veh['tipo']})")
+        return puntaje, motivos
+
+    def _sumar_vehiculo(self, ev, res, veh):
+        puntaje, motivos = self._puntaje_vehiculo(dict(res or {}, score=ev.get("score"), reasons=ev.get("reasons")), veh)
+        nivel = "ALTO" if puntaje >= 6 or ev.get("level") == "ALTO" else "MEDIO"
+        return dict(ev, level=nivel, score=puntaje, reasons=motivos)
+
+    def _encolar_vehiculo(self, cid: str, st: SesionCamara, res, veh) -> None:
+        """Un evento propio cuando la señal del vehículo, con el contexto del cuadro, llega a MEDIO o ALTO."""
+        puntaje, motivos = self._puntaje_vehiculo(res, veh)
+        if puntaje < 3:
+            return                                          # de día y sin nadie: un vehículo detenido no basta para avisar
+        foto = None
+        try:
+            vis = st.ultimo_cuadro.copy()
+            x1, y1, x2, y2 = veh["bbox"]
+            cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 165, 255), 3)
+            foto = codificar_jpeg(vis)
+        except Exception:                                 # noqa: BLE001 - sin foto, el aviso igual sale
+            pass
+        payload = evento_a_payload(cid, {"level": "ALTO" if puntaje >= 6 else "MEDIO", "score": puntaje,
+                                         "people": (res or {}).get("people") or 0, "reasons": motivos})
         self._encolar_payload(cid, st, payload, foto)
 
     def _encolar(self, cid: str, st: SesionCamara, ev: dict) -> None:

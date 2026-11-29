@@ -22,7 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend import db, auth, cameras, pages, alerts, sources, ingest_media, live, pwa  # noqa: E402
 from backend import hitl, dashboard, mapa, planes, evidencia_premium, suscripciones, mercadopago, cuenta, acceso, personas, descripciones  # noqa: E402
-from backend import asistente, comunicados, pasarela  # noqa: E402
+from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas  # noqa: E402
 from backend.pages import fill  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -201,8 +201,9 @@ REASON_CODES = [
     ("persona en el suelo", "fallen"),
     ("posible asalto", "hands_up"),
     ("posible arma", "weapon"),
+    ("vehiculo detenido", "vehicle_stopped"),
 ]
-DETAIL_CODES = {"loitering", "group", "weapon"}          # estos llevan detalle ("merodeo 18s", "grupo de 3")
+DETAIL_CODES = {"loitering", "group", "weapon", "vehicle_stopped"}          # estos llevan detalle ("merodeo 18s", "grupo de 3")
 
 
 def _sin_tildes(texto):
@@ -251,6 +252,15 @@ def insert_event(e, user=None, community_id=None, source_kind="browser", camera_
         conflicto = " ON CONFLICT (community_id, edge_event_id) WHERE edge_event_id IS NOT NULL DO NOTHING"
         valores.append(edge_event_id)
     with db.cursor() as cur:
+        # Contexto humano (modos y reglas aprobadas): puede cambiar el nivel ANTES de guardar y avisar; posturas y armas nunca bajan.
+        ajuste = ajustes.aplicar(cur, camera_id, [c for c, _ in parse_reasons(e.get("reasons"))], e.get("level"),
+                                 int(e.get("score") or 0), int(e.get("people") or 0))
+        if ajuste:
+            e = dict(e, level=ajuste["level"], score=ajuste["score"])
+            valores[4], valores[5] = ajuste["level"], ajuste["score"]
+            columnas += ", level_original, adjusted_by"
+            extra += ", %s, %s"
+            valores += [ajuste["original"], ajuste["por"]]
         cur.execute(
             f"""INSERT INTO events (community_id, user_id, camera_id, source, level, score,
                                     people_count, status, video_time_s, occurred_at{columnas})
@@ -297,7 +307,7 @@ _EVENTS_SELECT = """
              WHERE m.event_id = e.id AND m.kind = 'image'
              ORDER BY m.created_at LIMIT 1) AS image,
            (SELECT m.storage_key FROM media_files m WHERE m.event_id = e.id AND m.kind = 'clip' LIMIT 1) AS clip,
-           e.ai_description, e.ai_sees_people,
+           e.ai_description, e.ai_sees_people, e.level_original, e.adjusted_by, e.discard_reason, e.escalate_at IS NOT NULL AS en_revision,
            (c.id IS NOT NULL AND """ + planes.sql_es_premium("c") + """) AS premium,
            e.people_count AS people, e.status,
            c.name AS camera_name,
@@ -811,6 +821,141 @@ def asistente_preguntar(request: Request, pregunta: str = Form(""), ejemplo: str
     return _asistente_response(request, user, None, pregunta, texto, fotos=fotos)
 
 
+# ---------------------- aprendizaje por falsas alarmas ----------------------
+
+@app.post("/events/{event_id}/falsa-alarma")
+def evento_falsa_alarma(event_id: int, request: Request, motivo: str = Form(""), user: dict = Depends(auth.current_user)):
+    """El dueño (o el administrador en una zona común) marca una falsa alarma con su motivo: alimenta las sugerencias."""
+    try:
+        with db.cursor() as cur:
+            camara = aprendizaje.marcar_falsa_alarma(cur, user, event_id, motivo)
+    except aprendizaje.ErrorRegla:
+        return _camera_not_found(user)
+    return RedirectResponse(f"/cameras/{camara}?m=falsa", status_code=303)
+
+
+@app.post("/reglas/{regla_id}/{accion}")
+def regla_decidir(regla_id: int, accion: str, request: Request, user: dict = Depends(auth.current_user)):
+    """Aprobar, rechazar o revertir una regla de atenuación propuesta por el sistema."""
+    try:
+        with db.cursor() as cur:
+            camara = aprendizaje.decidir(cur, user, regla_id, accion)
+    except aprendizaje.ErrorRegla:
+        return _camera_not_found(user)
+    return RedirectResponse(f"/cameras/{camara}?m=regla_{accion}", status_code=303)
+
+
+# ---------------------- cuadras aliadas ----------------------
+
+ALIADAS_NOTICES = {"config": ("ok", "Configuración guardada."), "enviada": ("ok", "Solicitud enviada: la otra administración debe aceptarla."),
+                   "aceptar": ("ok", "Alianza aceptada."), "rechazar": ("ok", "Solicitud rechazada."), "bloquear": ("ok", "Comunidad bloqueada."),
+                   "revocar": ("ok", "Alianza revocada.")}
+
+
+def _aliadas_response(request, user, notice=None, status=200):
+    with db.cursor() as cur:
+        conf, cerca, vinc = aliadas.configuracion(cur, user), aliadas.cercanas(cur, user), aliadas.vinculos(cur, user)
+    return HTMLResponse(pwa.inject(pages.render_aliadas(user, conf, cerca, vinc, notice), request.state.csp_nonce), status_code=status,
+                        headers={"Cache-Control": "no-store"})
+
+
+def _avisar_admins(avisos):
+    for uid, texto in avisos:
+        threading.Thread(target=alerts.notify_user, args=(uid, texto), daemon=True).start()
+
+
+@app.get("/aliadas", response_class=HTMLResponse)
+def aliadas_page(request: Request, m: str = "", n: str = "", user: dict = Depends(auth.require_admin)):
+    notice = ALIADAS_NOTICES.get(m)
+    if m == "avisado" and n.isdigit():
+        notice = ("ok", f"Aviso enviado a tus cuadras aliadas: le llega por Telegram a {int(n)} persona(s) de su administración y vigilancia.")
+    return _aliadas_response(request, user, notice)
+
+
+@app.post("/aliadas/config", response_class=HTMLResponse)
+def aliadas_config(request: Request, visible: str = Form(""), radio: str = Form("1000"), lat: str = Form(""), lng: str = Form(""),
+                   user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            aliadas.configurar(cur, user, visible == "1", radio, lat, lng)
+    except aliadas.ErrorAlianza as e:
+        return _aliadas_response(request, user, ("error", str(e)), status=422)
+    return RedirectResponse("/aliadas?m=config", status_code=303)
+
+
+@app.post("/aliadas/solicitar/{destino}", response_class=HTMLResponse)
+def aliadas_solicitar(destino: str, request: Request, user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            avisos = aliadas.solicitar(cur, user, destino)
+    except aliadas.ErrorAlianza as e:
+        return _aliadas_response(request, user, ("error", str(e)), status=422)
+    _avisar_admins(avisos)
+    return RedirectResponse("/aliadas?m=enviada", status_code=303)
+
+
+@app.post("/aliadas/avisar", response_class=HTMLResponse)
+def aliadas_avisar(request: Request, texto: str = Form(""), user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            r = aliadas.avisar(cur, user, texto)
+    except aliadas.ErrorAlianza as e:
+        return _aliadas_response(request, user, ("error", str(e)), status=422)
+    return RedirectResponse(f"/aliadas?m=avisado&n={r['telegram']}", status_code=303)
+
+
+@app.post("/aliadas/{link_id}/{accion}", response_class=HTMLResponse)
+def aliadas_responder(link_id: int, accion: str, request: Request, user: dict = Depends(auth.require_admin)):
+    try:
+        with db.cursor() as cur:
+            avisos = aliadas.responder(cur, user, link_id, accion)
+    except aliadas.ErrorAlianza as e:
+        return _aliadas_response(request, user, ("error", str(e)), status=422)
+    _avisar_admins(avisos)
+    return RedirectResponse(f"/aliadas?m={accion}", status_code=303)
+
+
+# ---------------------- modos operativos ----------------------
+
+MODOS_NOTICES = {"on": ("ok", "Modo activado. Te avisaremos por Telegram 15 minutos antes de que termine."),
+                 "off": ("ok", "Listo: volviste al modo normal."), "nada": ("alerta", "No había un modo activo.")}
+
+
+def _modos_response(request, user, notice=None, status=200):
+    with db.cursor() as cur:
+        casa = modos.activo(cur, user, "vivienda") if user["role"] in ("resident", "community_admin") else None
+        comun = modos.activo(cur, user, "comunidad")
+    return HTMLResponse(pwa.inject(pages.render_modos(user, casa, comun, notice), request.state.csp_nonce), status_code=status,
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/modos", response_class=HTMLResponse)
+def modos_page(request: Request, m: str = "", user: dict = Depends(auth.current_user)):
+    return _modos_response(request, user, MODOS_NOTICES.get(m))
+
+
+@app.post("/modos", response_class=HTMLResponse)
+def modos_activar(request: Request, modo: str = Form(""), valor: str = Form(""), user: dict = Depends(auth.current_user)):
+    tiempo = modos.duracion(valor)
+    try:
+        with db.cursor() as cur:
+            fila = modos.activar(cur, user, modo, tiempo)
+    except modos.ErrorModo as e:
+        return _modos_response(request, user, ("error", str(e)), status=422)
+    threading.Thread(target=alerts.notify_user, args=(user["id"], modos.mensaje_activado(modo, fila["ends_at"])), daemon=True).start()
+    return RedirectResponse("/modos?m=on", status_code=303)
+
+
+@app.post("/modos/normal", response_class=HTMLResponse)
+def modos_normal(request: Request, alcance: str = Form("vivienda"), user: dict = Depends(auth.current_user)):
+    try:
+        with db.cursor() as cur:
+            hubo = modos.desactivar(cur, user, "comunidad" if alcance == "comunidad" else "vivienda")
+    except modos.ErrorModo as e:
+        return _modos_response(request, user, ("error", str(e)), status=403)
+    return RedirectResponse(f"/modos?m={'off' if hubo else 'nada'}", status_code=303)
+
+
 # ---------------------- SOS vecinal y difusión de alertas de zonas comunes ----------------------
 
 @app.get("/sos", response_class=HTMLResponse)
@@ -929,6 +1074,7 @@ def startup():
     alerts.set_siren(trigger_siren)
     alerts.start(polling=os.environ.get("TELEGRAM_POLLING", "1") != "0")
     threading.Thread(target=comunicados.ciclo_forever, args=(_parar_suscripciones,), name="comunicados", daemon=True).start()
+    threading.Thread(target=modos.ciclo_forever, args=(_parar_suscripciones,), name="modos", daemon=True).start()
     if descripciones.configurada():
         threading.Thread(target=descripciones.ciclo_forever, args=(_parar_suscripciones, EVIDENCE_DIR), name="descripciones-ia", daemon=True).start()
     if os.environ.get("SUSCRIPCIONES_CICLO", "1") != "0":
@@ -972,9 +1118,10 @@ async def admin_review(event_id: str, request: Request, user: dict = Depends(aut
     except (ValueError, UnicodeDecodeError):
         return JSONResponse(status_code=400, content={"error": "El cuerpo no es un JSON válido."})
     decision = datos.get("decision") if isinstance(datos, dict) else None
+    motivo = datos.get("motivo") if isinstance(datos, dict) else None
     try:
         res = await asyncio.to_thread(hitl.review_event, user, event_id, decision, "web",
-                                      auth._clean_ip(auth.client_ip(request)), alerts.on_review_applied)
+                                      auth._clean_ip(auth.client_ip(request)), alerts.on_review_applied, motivo)
     except hitl.ReviewError as ex:
         return JSONResponse(status_code=ex.status, content={"error": ex.message, "code": ex.code})
     if not res["applied"]:
@@ -1629,15 +1776,20 @@ def home(user: dict = Depends(auth.current_user)):
     return RedirectResponse("/admin" if user["role"] == "community_admin" else "/cameras", status_code=303)
 
 
+CAMERA_NOTICES = {"falsa": "Marcada como falsa alarma. Con varias en la misma franja, el sistema te propondrá un ajuste.",
+                  "regla_aceptar": "Ajuste activado por 30 días. Puedes revertirlo cuando quieras.",
+                  "regla_rechazar": "Sugerencia rechazada.", "regla_revertir": "Ajuste revertido: la cámara vuelve a contar todas las señales."}
+
+
 @app.get("/cameras/{camera_id}", response_class=HTMLResponse)
 def camera_page(camera_id: str, request: Request, nivel: str = "", desde: str = "", hasta: str = "",
-                limite: str = "12", q: str = "", user: dict = Depends(auth.current_user)):
+                limite: str = "12", q: str = "", m: str = "", user: dict = Depends(auth.current_user)):
     cam = cameras.get_camera(user, camera_id)
     if cam is None:
         return _camera_not_found(user)
     nivel = nivel.upper() if nivel.upper() in cameras.LEVELS else ""
     d_desde, d_hasta = _parse_date(desde), _parse_date(hasta)
-    aviso = "Una fecha no es válida y se ignoró." if (desde and not d_desde) or (hasta and not d_hasta) else None
+    aviso = "Una fecha no es válida y se ignoró." if (desde and not d_desde) or (hasta and not d_hasta) else CAMERA_NOTICES.get(m)
     limite = max(12, min(int(limite), 200)) if limite.isascii() and limite.isdigit() else 12
     texto = " ".join(q.split())[:80] if cam.get("premium") else ""          # buscar en las descripciones es del Plan Premium
     rows = list_events(user, limite + 1, camera_id=cam["id"], level=nivel or None, desde=d_desde, hasta=d_hasta, texto=texto or None)
@@ -1647,9 +1799,12 @@ def camera_page(camera_id: str, request: Request, nivel: str = "", desde: str = 
                 """INSERT INTO audit_log (actor_type, actor_id, community_id, subject_user_id, action, entity, entity_id, ip)
                    VALUES ('user', %s, %s, %s, 'view_camera', 'camera', %s, %s)""",
                 (user["id"], user["community_id"], cam["user_id"], cam["id"], auth._clean_ip(auth.client_ip(request))))
+    with db.cursor() as cur:
+        reglas = aprendizaje.reglas_de_camara(cur, user, cam["id"])
     return HTMLResponse(pwa.inject(pages.render_camera(
         user, cam, rows[:limite], nivel, desde if d_desde else "", hasta if d_hasta else "", limite,
-        len(rows) > limite, aviso, nonce=request.state.csp_nonce, ubicacion=mapa.ficha_ubicacion(user, cam), texto=texto), request.state.csp_nonce))
+        len(rows) > limite, aviso, nonce=request.state.csp_nonce, ubicacion=mapa.ficha_ubicacion(user, cam), texto=texto,
+        reglas=reglas), request.state.csp_nonce))
 
 
 @app.post("/cameras/{camera_id}/ia")

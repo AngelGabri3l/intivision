@@ -53,3 +53,14 @@ assigned:
 rtsp:
   - name: puerta
     url: rtsp://usuario:clave@192.168.1.50:554/stream2
+
+# Señal «vehículo detenido» (sin leer placas): un vehículo que llega y se queda quieto entre 2 y 20 minutos.
+# APAGADA por defecto: enciéndela solo después de medirla con clips reales de tu cámara (tools/evaluar_clips.py).
+#vehiculos:
+#  enabled: false
+#  model: yolo11n.pt
+#  conf: 0.45
+#  cada_n: 5          # corre en 1 de cada 5 cuadros analizados
+#  detenido_s: 120
+#  max_min: 20        # más tiempo = estacionado: no avisa
+#  peso: 2

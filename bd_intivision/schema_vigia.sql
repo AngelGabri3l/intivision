@@ -721,3 +721,95 @@ DO $$ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS ix_announcements_sos ON announcements (community_id, created_at DESC) WHERE kind = 'sos';
+
+-- ------------------------------------------------------------------ 018 · modos operativos (igual que la migración 018)
+CREATE TABLE IF NOT EXISTS operating_modes (
+    id           bigserial   PRIMARY KEY,
+    community_id uuid        NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    scope        text        NOT NULL CHECK (scope IN ('vivienda', 'comunidad')),
+    owner_id     uuid        REFERENCES users (id) ON DELETE CASCADE,
+    mode         text        NOT NULL CHECK (mode IN ('visita', 'vacaciones', 'evento', 'mantenimiento')),
+    starts_at    timestamptz NOT NULL DEFAULT now(),
+    ends_at      timestamptz NOT NULL,
+    created_by   uuid        REFERENCES users (id) ON DELETE SET NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    canceled_at  timestamptz,
+    reminded_at  timestamptz,
+    CONSTRAINT ck_modes_alcance CHECK ((scope = 'vivienda' AND owner_id IS NOT NULL AND mode IN ('visita', 'vacaciones'))
+                                    OR (scope = 'comunidad' AND owner_id IS NULL AND mode IN ('evento', 'mantenimiento'))),
+    CONSTRAINT ck_modes_fin CHECK (ends_at > starts_at)
+);
+CREATE INDEX IF NOT EXISTS ix_modes_activos ON operating_modes (community_id, scope, owner_id) WHERE canceled_at IS NULL;
+
+ALTER TABLE events
+    ADD COLUMN IF NOT EXISTS level_original text,      -- el nivel que mandó la mini PC, si algo lo ajustó
+    ADD COLUMN IF NOT EXISTS adjusted_by    text;      -- qué lo ajustó: «modo vacaciones», «regla #12»...
+
+-- ------------------------------------------------------------------ 019 · falsas alarmas (igual que la migración 019)
+ALTER TABLE events ADD COLUMN IF NOT EXISTS discard_reason text;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_events_discard_reason') THEN
+        ALTER TABLE events ADD CONSTRAINT ck_events_discard_reason
+            CHECK (discard_reason IS NULL OR discard_reason IN ('mascota', 'actividad_vecinal', 'clima', 'otro'));
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS attenuation_rules (
+    id           bigserial   PRIMARY KEY,
+    community_id uuid        NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    camera_id    uuid        NOT NULL REFERENCES cameras (id) ON DELETE CASCADE,
+    hour_from    smallint    NOT NULL CHECK (hour_from BETWEEN 0 AND 23),
+    hour_to      smallint    NOT NULL CHECK (hour_to BETWEEN 1 AND 24),
+    signals      text[]      NOT NULL,                        -- solo señales de contexto; nunca posturas ni armas
+    evidence     integer     NOT NULL,                        -- cuántas falsas alarmas la respaldan
+    main_reason  text,
+    status       text        NOT NULL DEFAULT 'sugerida' CHECK (status IN ('sugerida', 'activa', 'rechazada', 'revertida', 'vencida')),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    decided_by   uuid        REFERENCES users (id) ON DELETE SET NULL,
+    decided_at   timestamptz,
+    expires_at   timestamptz,
+    CONSTRAINT ck_rules_franja CHECK (hour_to > hour_from),
+    CONSTRAINT ck_rules_senales CHECK (NOT signals && ARRAY['climbing', 'fallen', 'hands_up', 'weapon']::text[])
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rules_vigentes ON attenuation_rules (camera_id, hour_from) WHERE status IN ('sugerida', 'activa');
+
+-- Una corrida del proceso nocturno por día
+CREATE TABLE IF NOT EXISTS learning_runs (day date PRIMARY KEY, ran_at timestamptz NOT NULL DEFAULT now(), suggestions integer NOT NULL DEFAULT 0);
+
+-- ------------------------------------------------------------------ 020 · cuadras aliadas (igual que la migración 020)
+ALTER TABLE communities
+    ADD COLUMN IF NOT EXISTS alliance_visible  boolean NOT NULL DEFAULT false,    -- apagado: nadie la encuentra
+    ADD COLUMN IF NOT EXISTS alliance_radius_m integer NOT NULL DEFAULT 1000;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_communities_alliance_radius') THEN
+        ALTER TABLE communities ADD CONSTRAINT ck_communities_alliance_radius CHECK (alliance_radius_m BETWEEN 300 AND 2000);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS community_links (
+    id             bigserial   PRIMARY KEY,
+    from_community uuid        NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    to_community   uuid        NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    status         text        NOT NULL DEFAULT 'pendiente'
+                               CHECK (status IN ('pendiente', 'aceptada', 'rechazada', 'revocada', 'bloqueada', 'vencida')),
+    requested_by   uuid        REFERENCES users (id) ON DELETE SET NULL,
+    responded_by   uuid        REFERENCES users (id) ON DELETE SET NULL,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    responded_at   timestamptz,
+    expires_at     timestamptz NOT NULL,
+    CONSTRAINT ck_links_distintas CHECK (from_community <> to_community)
+);
+-- un solo vínculo vivo por par de comunidades, en cualquier sentido
+CREATE UNIQUE INDEX IF NOT EXISTS ux_links_par ON community_links (LEAST(from_community, to_community), GREATEST(from_community, to_community))
+    WHERE status IN ('pendiente', 'aceptada', 'bloqueada');
+
+-- los avisos de una aliada viajan como comunicados de tipo «aliada» para la administración y los vigilantes
+ALTER TABLE announcements ADD COLUMN IF NOT EXISTS origin_community uuid REFERENCES communities (id) ON DELETE SET NULL;
+ALTER TABLE announcements DROP CONSTRAINT IF EXISTS ck_announcements_kind;
+ALTER TABLE announcements ADD CONSTRAINT ck_announcements_kind CHECK (kind IN ('comunicado', 'sos', 'sos_atendido', 'aliada'));
+ALTER TABLE announcements DROP CONSTRAINT IF EXISTS announcements_audience_check;
+ALTER TABLE announcements ADD CONSTRAINT announcements_audience_check
+    CHECK (audience IN ('todos', 'vecinos', 'vigilantes', 'administradores', 'seguridad'));
+
+-- ------------------------------------------------------------------ 021 · vehículo detenido (igual que la migración 021)
+INSERT INTO signals (code, description) VALUES ('vehicle_stopped', 'Vehículo detenido') ON CONFLICT (code) DO NOTHING;

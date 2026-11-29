@@ -89,7 +89,10 @@ def start_review(cur, event_id, timeout_s: int) -> None:
 
 # ------------------------------------------------------------------ revisar
 
-def review_event(admin, event_id, decision, via: str, ip=None, on_applied=None) -> dict:
+MOTIVOS_DESCARTE = ("mascota", "actividad_vecinal", "clima", "otro")
+
+
+def review_event(admin, event_id, decision, via: str, ip=None, on_applied=None, motivo=None) -> dict:
     """
     Confirma o descarta un evento que está esperando revisión. `admin` es un administrador de la comunidad del evento.
 
@@ -106,11 +109,12 @@ def review_event(admin, event_id, decision, via: str, ip=None, on_applied=None) 
     if not texto.isdigit() or len(texto) > 18:
         raise ReviewError(404, "no_encontrado", "No existe esa alerta.")
     with db.cursor() as cur:
-        cur.execute("""UPDATE events SET status = %s, reviewed_by = %s, reviewed_at = now()
+        motivo = motivo if (decision == "descartar" and motivo in MOTIVOS_DESCARTE) else None     # aprendizaje por falsas alarmas
+        cur.execute("""UPDATE events SET status = %s, reviewed_by = %s, reviewed_at = now(), discard_reason = %s
                        WHERE id = %s AND community_id = %s AND status = 'sin verificar' AND escalate_at IS NOT NULL
                        RETURNING id, level, camera_id::text AS camera_id, community_id::text AS community_id,
                                  escalated_at IS NOT NULL AS escalada""",
-                    (nuevo, str(admin["id"]), int(texto), str(admin["community_id"])))
+                    (nuevo, str(admin["id"]), motivo, int(texto), str(admin["community_id"])))
         fila = cur.fetchone()
         if fila is None:
             cur.execute("""SELECT status FROM events WHERE id = %s AND community_id = %s AND escalate_at IS NOT NULL""",
@@ -125,7 +129,7 @@ def review_event(admin, event_id, decision, via: str, ip=None, on_applied=None) 
         cur.execute("""INSERT INTO audit_log (actor_type, actor_id, community_id, action, entity, entity_id, ip, meta)
                        VALUES ('user', %s, %s, 'review_event', 'event', %s, %s, %s::jsonb)""",
                     (str(admin["id"]), str(admin["community_id"]), str(fila["id"]), ip,
-                     json.dumps({"decision": decision, "estado": nuevo, "via": via, "escalada": fila["escalada"]})))
+                     json.dumps({"decision": decision, "estado": nuevo, "via": via, "escalada": fila["escalada"], "motivo": motivo})))
         if on_applied:
             on_applied(cur, resultado)
     return resultado
