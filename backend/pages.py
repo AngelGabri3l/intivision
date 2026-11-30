@@ -1306,7 +1306,8 @@ def render_bienvenida(user, e, telegram) -> str:
         return f'<p class="analisis__descripcion">{marca} <strong>{titulo}</strong>: {texto}{boton}</p>'
     cuerpo = (f'<p class="analisis__descripcion">«{esc(e["name"])}» · {comunidades.TIPOS.get(e["kind"], "Cuadra")} en {esc(e["distrito"] or "")}.</p>'
               + paso(telegram, "Vincula tu Telegram", "ahí llegan las alertas y los avisos", "/alerts", "Vincular")
-              + paso(activa, "Activa tu comunidad", "elige tu plan; con el primer pago queda activa" if not activa else "activa", "/plan", "Elegir plan")
+              + paso(activa, "Activa tu comunidad", "elige tu plan; con el primer pago queda activa" if not activa else
+                     "activa" + (" (Mercado Pago confirma tu primer cobro, hasta una hora)" if e.get("provisional") else ""), "/plan", "Elegir plan")
               + paso(e["mini_pc"] > 0, "Registra tu mini PC", "crea su token y ponlo en la mini PC", "/admin/minipc" if activa else None,
                      "Agregar mini PC")
               + paso(e["personas"] > 1, "Invita a tu familia o tus vecinos", "desde «Personas»", "/admin/personas" if activa else None, "Invitar"))
@@ -1351,6 +1352,8 @@ def render_mi_comunidad(user, e, notice=None) -> str:
     from backend import comunidades
     tipos = "".join(f'<option value="{k}"{" selected" if e["kind"] == k else ""}>{v}</option>' for k, v in comunidades.TIPOS.items())
     estado = {"activa": "Activa", "pendiente_pago": "Pendiente de pago", "suspendida": "Suspendida"}.get(e["status"], e["status"])
+    if e.get("provisional"):
+        estado = "Activa (Mercado Pago confirma tu primer cobro, hasta una hora)"
     limites = (f'{e["mini_pc"]} de {e["limite_mini_pc"]} mini PC · {e["personas"]} de {e["limite_personas"]} personas'
                if e["limite_mini_pc"] else "Sin límites")
     cuerpo = (f'<p class="analisis__descripcion">Estado: <strong>{estado}</strong> · Distrito: {esc(e["distrito"] or "")} · {limites}.</p>'

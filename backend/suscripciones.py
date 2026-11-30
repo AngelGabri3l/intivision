@@ -399,6 +399,8 @@ def procesar_vencimientos(cur, ahora=None) -> list[tuple[str, str]]:
             if s["current_period_end"] + _plazo_mp(cur, s) < ahora:
                 cur.execute("UPDATE subscriptions SET status = 'canceled', canceled_at = %s WHERE id = %s", (ahora, s["id"]))
                 _mp_estado(s, "cancelled", estricto=False)
+                from backend import comunidades
+                comunidades.revertir_si_sin_pago(cur, s["community_id"])
                 avisos.append((uid, "No recibimos el pago de tu Plan Premium en Mercado Pago: volviste al Plan Base."))
             continue
         if s["scheduled_action"] == "dar_de_baja":
@@ -433,6 +435,8 @@ def procesar_vencimientos(cur, ahora=None) -> list[tuple[str, str]]:
                 cur.execute("UPDATE community_subscriptions SET status = 'canceled', canceled_at = %s WHERE id = %s", (ahora, s["id"]))
                 cur.execute("UPDATE communities SET plan_code = 'base' WHERE id = %s", (s["community_id"],))
                 _mp_estado(s, "cancelled", estricto=False)
+                from backend import comunidades
+                comunidades.revertir_si_sin_pago(cur, s["community_id"])
                 avisos.append((quien, "No recibimos el pago del Plan Premium de la comunidad en Mercado Pago: volvió al Plan Base."))
             continue
         if s["cancel_at_period_end"] or quien is None:
@@ -552,6 +556,8 @@ def sincronizar_suscripcion(cur, preapproval_id: str) -> str:
         else:
             activar_vivienda(cur, ses["user_id"], None, preapproval_id, provider="mercadopago", dias=PROVISIONAL_DIAS)
         cur.execute("UPDATE checkout_sessions SET status = 'complete', completed_at = now() WHERE id = %s", (ses["id"],))
+        from backend import comunidades
+        comunidades.activar_si_pago(cur, community_id=ses["community_id"], provisional=True)   # «pago exitoso»: la primera cuota llega hasta 1 h después
         return "activada"
     if estado == "cancelled":
         cur.execute("""UPDATE subscriptions SET cancel_at_period_end = true, scheduled_action = coalesce(scheduled_action, 'bajar_a_base')
@@ -559,6 +565,14 @@ def sincronizar_suscripcion(cur, preapproval_id: str) -> str:
         cur.execute("""UPDATE community_subscriptions SET cancel_at_period_end = true
                        WHERE provider = 'mercadopago' AND provider_ref = %s AND status IN ('active', 'past_due')""", (preapproval_id,))
         return "cancelada"
+    if estado == "authorized":                              # una comunidad que quedó pendiente aunque ya autorizó: se corrige al sincronizar
+        from backend import comunidades
+        cur.execute("""SELECT u.community_id FROM subscriptions s JOIN users u ON u.id = s.user_id
+                       WHERE s.provider = 'mercadopago' AND s.provider_ref = %s AND s.status IN ('active', 'trialing')
+                       UNION SELECT community_id FROM community_subscriptions
+                       WHERE provider = 'mercadopago' AND provider_ref = %s AND status = 'active'""", (preapproval_id, preapproval_id))
+        for fila in cur.fetchall():
+            comunidades.activar_si_pago(cur, community_id=fila["community_id"], provisional=True)
     return estado or "desconocido"
 
 

@@ -94,6 +94,13 @@ def suspender_comunidad(args):
               else "Esa comunidad ya estaba suspendida.")
 
 
+def activar_comunidad(args):
+    from backend import comunidades
+    with db.cursor() as cur:
+        cid = community_id(cur, args.community_slug)
+        print("Comunidad activada." if comunidades.activar_manual(cur, cid) else "Esa comunidad ya estaba activa.")
+
+
 def reactivar_comunidad(args):
     from backend import comunidades
     with db.cursor() as cur:
@@ -523,6 +530,9 @@ def main():
     p = sub.add_parser("suspender-comunidad", help="Suspende una comunidad: cierra sus sesiones y deja de aceptar sus mini PC")
     p.add_argument("--community-slug", required=True)
     p.set_defaults(fn=suspender_comunidad)
+    p = sub.add_parser("activar-comunidad", help="Activa una comunidad pendiente de pago (por ejemplo, si pagó por otro medio)")
+    p.add_argument("--community-slug", required=True)
+    p.set_defaults(fn=activar_comunidad)
     p = sub.add_parser("reactivar-comunidad", help="Quita la suspensión de una comunidad")
     p.add_argument("--community-slug", required=True)
     p.set_defaults(fn=reactivar_comunidad)

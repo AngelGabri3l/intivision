@@ -4,7 +4,10 @@ Comunidades por cuenta propia: registro, activación con el pago, límites, susp
   • Registro (público, /registro): datos de la comunidad (nombre, tipo, distrito) y de quien la administra (nombre, correo, teléfono
     opcional, contraseña y aceptación del aviso de privacidad). Queda «pendiente de pago». Frenos contra el abuso: un campo trampa
     para robots, 3 registros por conexión al día y 30 por hora en total.
-  • Activación: el PRIMER PAGO CONFIRMADO (pasarela o primera cuota cobrada por Mercado Pago) la activa sola. No hay aprobación manual.
+  • Activación: la activa sola el primer pago, sin aprobación manual. Con la pasarela, al confirmarse el pago. Con Mercado Pago, al
+    AUTORIZARSE la suscripción (la persona ya vio «pago exitoso»): su primera cuota se cobra hasta una hora después, así que la
+    activación es provisional (3 días). Si el primer cobro nunca llega, la suscripción se cancela y la comunidad vuelve a
+    «pendiente de pago».
   • Mientras está pendiente, su administración puede entrar, vincular Telegram y pagar; no puede registrar mini PC ni invitar personas.
   • Límites de una comunidad registrada por su cuenta: 1 mini PC y 5 personas; con Premium para la comunidad, 5 y 50. Las comunidades
     que creó soporte no tienen límites. Soporte los cambia con un comando.
@@ -124,13 +127,18 @@ def estado(cur, community_id) -> dict:
                    FROM communities c LEFT JOIN districts d ON d.ubigeo = c.district_ubigeo WHERE c.id = %s""", (community_id,))
     e = dict(cur.fetchone())
     premium = e["plan_code"] == "premium"
+    cur.execute("SELECT NOT EXISTS (SELECT 1 FROM payments WHERE community_id = %s AND status = 'succeeded') AS sin_cobro", (community_id,))
+    e["provisional"] = e["status"] == "activa" and bool(e["self_registered"]) and cur.fetchone()["sin_cobro"]
     e["limite_mini_pc"] = None if e["max_edge_devices"] is None else max(e["max_edge_devices"], PREMIUM["mini_pc"] if premium else 0)
     e["limite_personas"] = None if e["max_people"] is None else max(e["max_people"], PREMIUM["personas"] if premium else 0)
     return e
 
 
-def activar_si_pago(cur, community_id=None, user_id=None) -> bool:
-    """La comunidad pendiente se activa con su primer pago confirmado. Se llama al activar un plan o al cobrar una cuota."""
+def activar_si_pago(cur, community_id=None, user_id=None, provisional=False) -> bool:
+    """
+    La comunidad pendiente se activa con su primer pago confirmado. Con `provisional` (Mercado Pago, suscripción autorizada pero
+    primera cuota aún sin cobrar) se activa igual; si el cobro no llega, revertir_si_sin_pago() la devuelve a «pendiente de pago».
+    """
     if community_id is None and user_id is not None:
         cur.execute("SELECT community_id FROM users WHERE id = %s", (user_id,))
         fila = cur.fetchone()
@@ -138,13 +146,40 @@ def activar_si_pago(cur, community_id=None, user_id=None) -> bool:
     if community_id is None:
         return False
     cur.execute("""UPDATE communities SET status = 'activa', activated_at = now() WHERE id = %s AND status = 'pendiente_pago'
-                   AND EXISTS (SELECT 1 FROM payments p WHERE p.community_id = %s AND p.status = 'succeeded') RETURNING name""",
+                   AND (%s OR EXISTS (SELECT 1 FROM payments p WHERE p.community_id = %s AND p.status = 'succeeded')) RETURNING name""",
+                (community_id, bool(provisional), community_id))
+    fila = cur.fetchone()
+    if fila:
+        cur.execute("""INSERT INTO audit_log (actor_type, community_id, action, entity, entity_id, meta)
+                       VALUES ('system', %s, 'community_activated', 'community', %s, %s::jsonb)""",
+                    (community_id, str(community_id), json.dumps({"provisional": bool(provisional)})))
+        avisar_plataforma(f"✅ Comunidad activada con su {'suscripción autorizada (primer cobro pendiente, 3 días)' if provisional else 'primer pago'}: "
+                          f"«{fila['name']}».", community_id)
+    return bool(fila)
+
+
+def revertir_si_sin_pago(cur, community_id) -> bool:
+    """Una comunidad que se activó con un pago provisional y nunca llegó a pagar vuelve a «pendiente de pago»."""
+    cur.execute("""UPDATE communities SET status = 'pendiente_pago', activated_at = NULL WHERE id = %s AND self_registered AND status = 'activa'
+                   AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.community_id = %s AND p.status = 'succeeded') RETURNING name""",
                 (community_id, community_id))
     fila = cur.fetchone()
     if fila:
         cur.execute("""INSERT INTO audit_log (actor_type, community_id, action, entity, entity_id)
-                       VALUES ('system', %s, 'community_activated', 'community', %s)""", (community_id, str(community_id)))
-        avisar_plataforma(f"✅ Comunidad activada con su primer pago: «{fila['name']}».", community_id)
+                       VALUES ('system', %s, 'community_deactivated_unpaid', 'community', %s)""", (community_id, str(community_id)))
+        avisar_plataforma(f"⏳ «{fila['name']}» no completó su primer pago y volvió a «pendiente de pago».", community_id)
+    return bool(fila)
+
+
+def activar_manual(cur, community_id, actor="terminal") -> bool:
+    """Soporte: activa una comunidad (por ejemplo, si pagó por otro medio)."""
+    cur.execute("UPDATE communities SET status = 'activa', activated_at = coalesce(activated_at, now()), suspended_at = NULL "
+                "WHERE id::text = %s AND status <> 'activa' RETURNING id", (str(community_id),))
+    fila = cur.fetchone()
+    if fila:
+        cur.execute("""INSERT INTO audit_log (actor_type, community_id, action, entity, entity_id, meta)
+                       VALUES ('system', %s, 'community_activated', 'community', %s, %s::jsonb)""",
+                    (fila["id"], str(fila["id"]), json.dumps({"manual": True, "por": actor})))
     return bool(fila)
 
 
