@@ -163,9 +163,8 @@ def _llamar(mensajes, sistema):
     if not clave:
         raise ErrorAsistente("La IA no está configurada en este servidor.")
     try:
-        r = requests.post(descripciones.API, timeout=(5, 60),
-                          headers={"x-api-key": clave, "anthropic-version": descripciones.VERSION_API, "content-type": "application/json"},
-                          json={"model": descripciones.modelo(), "max_tokens": 700, "system": sistema, "tools": HERRAMIENTAS, "messages": mensajes})
+        r = descripciones.llamar_api({"model": descripciones.modelo(), "max_tokens": 700, "system": sistema, "tools": HERRAMIENTAS,
+                                      "messages": mensajes}, (5, 60))
     except requests.RequestException:
         raise ErrorAsistente("No pude conectarme con la IA. Intenta en un momento.") from None
     if r.status_code >= 400:

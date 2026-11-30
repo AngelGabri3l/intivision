@@ -48,10 +48,8 @@ def redactar(borrador: str) -> dict:
     if not clave:
         raise ErrorComunicado("La IA no está configurada en este servidor; puedes escribir el comunicado a mano.")
     try:
-        r = requests.post(descripciones.API, timeout=(5, 40),
-                          headers={"x-api-key": clave, "anthropic-version": descripciones.VERSION_API, "content-type": "application/json"},
-                          json={"model": descripciones.modelo(), "max_tokens": 500, "system": SISTEMA,
-                                "messages": [{"role": "user", "content": f"Idea del administrador:\n{borrador}"}]})
+        r = descripciones.llamar_api({"model": descripciones.modelo(), "max_tokens": 500, "system": SISTEMA,
+                                      "messages": [{"role": "user", "content": f"Idea del administrador:\n{borrador}"}]}, (5, 40))
     except requests.RequestException:
         raise ErrorComunicado("No pude conectarme con la IA. Intenta en un momento o escríbelo a mano.") from None
     if r.status_code >= 400:

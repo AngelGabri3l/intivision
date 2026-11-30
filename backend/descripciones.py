@@ -137,6 +137,29 @@ def instrucciones(detalle: str, motivos: str) -> str:
     return pedido + (f" El detector automático marcó: {motivos}. Si eso no se ve en la imagen, dilo." if motivos else "")
 
 
+def llamar_api(cuerpo: dict, timeout, con_espacio: bool = False):
+    """
+    Un pedido a la API de Claude para tareas cortas (describir una foto, redactar un comunicado, responder una pregunta).
+
+    Claude Haiku 5.5 razona por defecto y los tokens de razonamiento CUENTAN dentro de max_tokens: con un límite chico se le acaban
+    antes de escribir y la respuesta llega vacía (stop_reason «max_tokens»). Por eso se pide SIN razonar, que además es más rápido y
+    barato. Si el modelo configurado no acepta apagarlo (400 que menciona «thinking»), se repite sin ese campo y con espacio de sobra
+    para razonar y responder. `con_espacio` va directo a ese modo (reintento tras una respuesta vacía).
+    """
+    clave = os.environ.get("ANTHROPIC_API_KEY", "")
+    cabeceras = {"x-api-key": clave, "anthropic-version": VERSION_API, "content-type": "application/json"}
+    cuerpo = dict(cuerpo)
+    if con_espacio:
+        cuerpo.pop("thinking", None)
+        cuerpo["max_tokens"] = max(int(cuerpo.get("max_tokens", 400)) * 5, 2000)
+        return requests.post(API, json=cuerpo, timeout=timeout, headers=cabeceras)
+    cuerpo["thinking"] = {"type": "disabled"}
+    r = requests.post(API, json=cuerpo, timeout=timeout, headers=cabeceras)
+    if r.status_code == 400 and "thinking" in str(getattr(r, "text", "")).lower():
+        return llamar_api(cuerpo, timeout, con_espacio=True)
+    return r
+
+
 _NUMEROS = {"cero": 0, "ninguna": 0, "ninguno": 0, "uno": 1, "una": 1, "un": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5}
 
 
@@ -185,22 +208,25 @@ def describir(jpeg: bytes, detalle: str, motivos: str) -> dict:
               "messages": [{"role": "user", "content": [
                   {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}},
                   {"type": "text", "text": instrucciones(detalle, motivos)}]}]}
-    try:
-        r = requests.post(API, json=cuerpo, timeout=(5, 40),
-                          headers={"x-api-key": clave, "anthropic-version": VERSION_API, "content-type": "application/json"})
-    except requests.RequestException as e:
-        raise ErrorIA(f"sin conexión con la API ({e.__class__.__name__})") from None
-    if r.status_code in (429, 500, 502, 503, 504, 529):
-        raise ErrorIA(f"la API respondió {r.status_code}")
-    if r.status_code >= 400:
-        raise ErrorIA(f"la API rechazó el pedido ({r.status_code})", transitorio=False)
-    try:
-        datos = r.json()
-    except ValueError:
-        raise ErrorIA("la API devolvió algo que no es JSON", transitorio=False) from None
-    if datos.get("stop_reason") == "refusal":
-        raise ErrorIA("Claude no quiso describir esta imagen", transitorio=False)
-    texto = "".join(b.get("text", "") for b in (datos.get("content") or []) if b.get("type") == "text").strip()
+    datos, texto = None, ""
+    for con_espacio in (False, True):               # si la primera respuesta llega vacía por falta de espacio, un segundo intento con más
+        try:
+            r = llamar_api(cuerpo, (5, 40), con_espacio=con_espacio)
+        except requests.RequestException as e:
+            raise ErrorIA(f"sin conexión con la API ({e.__class__.__name__})") from None
+        if r.status_code in (429, 500, 502, 503, 504, 529):
+            raise ErrorIA(f"la API respondió {r.status_code}")
+        if r.status_code >= 400:
+            raise ErrorIA(f"la API rechazó el pedido ({r.status_code})", transitorio=False)
+        try:
+            datos = r.json()
+        except ValueError:
+            raise ErrorIA("la API devolvió algo que no es JSON", transitorio=False) from None
+        if datos.get("stop_reason") == "refusal":
+            raise ErrorIA("Claude no quiso describir esta imagen", transitorio=False)
+        texto = "".join(b.get("text", "") for b in (datos.get("content") or []) if b.get("type") == "text").strip()
+        if texto or datos.get("stop_reason") != "max_tokens":
+            break
     res = interpretar(texto)
     if res is None:
         # Se deja una muestra corta de lo recibido para poder corregirlo (una descripción de escena, con rostros ya desenfocados).
