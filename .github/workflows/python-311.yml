@@ -1,0 +1,29 @@
+# Comprueba que TODO el código Python compila con la misma versión que usan las imágenes de Docker (3.11).
+# Existe porque una línea válida en Python 3.12 (barra invertida dentro de un f-string) dejó el servidor caído en producción.
+# Las acciones están fijadas por su huella, igual que en security-ci.yml.
+name: python-3.11
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    name: Compilar con Python 3.11
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Instalar Python 3.11
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Compilar
+        run: python -m compileall -q backend edge tools engine.py detector.py pose_detector.py threat_scoring.py tracker.py confirmation.py settings.py actuator.py main.py notifier.py video_buffer.py

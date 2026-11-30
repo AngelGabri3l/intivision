@@ -127,8 +127,10 @@ def subpestanas(user, active) -> str:
     """Las pestañas del grupo de la pantalla actual (vacío si la pantalla no pertenece a un grupo)."""
     for g in _grupos_de(user):
         if active in g["claves"]:
-            enlaces = "".join(f'<a class="subpestana" href="{h}"{" aria-current=\"page\"" if c == active else ""}>{t}</a>'
-                              for c, h, t in g["pestanas"])
+            enlaces = ""
+            for c, h, t in g["pestanas"]:
+                actual = ' aria-current="page"' if c == active else ""      # fuera del f-string: Python 3.11 no admite «\\» dentro de {}
+                enlaces += f'<a class="subpestana" href="{h}"{actual}>{t}</a>'
             return (f'<nav aria-label="{esc(g["titulo"])}" class="subpestanas"><div class="contenedor subpestanas__fila">{enlaces}</div></nav>')
     return ""
 
