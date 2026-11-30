@@ -39,6 +39,8 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}            # orígenes extra permitidos para el video en vivo; normalmente vacío
       - PLATAFORMA_TELEGRAM_CHAT=${PLATAFORMA_TELEGRAM_CHAT:-}   # tu chat (escribe /miid al bot): avisos de registros con botón Suspender
       - REGISTRO_ABIERTO=${REGISTRO_ABIERTO:-1}         # 1 = cualquiera crea su comunidad en /registro (se activa con su primer pago)
+      - LANDING_ORIGINS=${LANDING_ORIGINS:-}             # dominios extra de la landing que pueden enviar el formulario de contacto
+      - LEGAL_BASE_URL=${LEGAL_BASE_URL:-https://intivision.online}   # dónde están Privacidad y Términos
     volumes:
       - ./config.yaml:/app/config.yaml:ro    
       - ./events:/app/events                  

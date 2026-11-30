@@ -83,8 +83,7 @@ def mapa_link(user, active=None) -> str:
 
 def admin_links(user, active=None) -> str:
     """Los enlaces que solo ve un administrador: Panel, Mapa, Pendientes (con su número) y Equipos."""
-    return (panel_link(user, active) + mapa_link(user, active) + pending_link(user, active) + equipos_link(user, active)
-            + personas_link(user, active))
+    return panel_link(user, active) + pending_link(user, active) + equipos_link(user, active) + personas_link(user, active)
 
 
 def personas_link(user, active=None) -> str:
@@ -94,10 +93,50 @@ def personas_link(user, active=None) -> str:
     return f'<a class="pestana" href="/admin/personas"{actual}>Personas</a>'
 
 
+# Las pantallas se agrupan: el menú del nombre lleva a la primera pestaña de cada grupo, y dentro del grupo unas pestañas permiten
+# pasar de una a otra. Las direcciones de siempre siguen funcionando.
+GRUPOS = [
+    {"id": "casa", "titulo": "Mi casa", "roles": ("resident", "community_admin"), "menu": True,
+     "pestanas": [("modos", "/modos", "Modo de la casa"), ("familia", "/familia", "Familia"), ("plan", "/plan", "Mi plan")]},
+    {"id": "comunidad", "titulo": "Mi comunidad", "roles": ("community_admin",), "menu": True,
+     "pestanas": [("mi-comunidad", "/mi-comunidad", "Datos"), ("aliadas", "/aliadas", "Cuadras aliadas")]},
+    {"id": "cuenta", "titulo": "Mi cuenta", "roles": None, "menu": True,
+     "pestanas": [("mi-perfil", "/mi-perfil", "Perfil"), ("cuenta", "/cuenta/contrasena", "Contraseña")]},
+    {"id": "camaras", "titulo": "Cámaras", "roles": ("resident", "community_admin"), "menu": False,
+     "pestanas": [("camaras", "/cameras", "Cámaras"), ("asistente", "/asistente", "Pregúntale a tus cámaras")]},
+    {"id": "panel", "titulo": "Panel", "roles": ("community_admin",), "menu": False,
+     "pestanas": [("panel", "/admin", "Resumen"), ("mapa", "/admin/mapa", "Mapa")]},
+    {"id": "equipos", "titulo": "Equipos", "roles": ("community_admin",), "menu": False,
+     "pestanas": [("equipos", "/admin/equipos", "Cámaras y fuentes"), ("minipc", "/admin/minipc", "Mini PC")]},
+]
+# En la barra principal, una pestaña de un grupo marca como activa la entrada del grupo.
+_EN_LA_BARRA = {"mapa": "panel", "minipc": "equipos", "asistente": "camaras"}
+
+
+def _grupos_de(user):
+    rol = user.get("role")
+    return [dict(g, claves=[c for c, _, _ in g["pestanas"]], inicio=g["pestanas"][0][1])
+            for g in GRUPOS if g["roles"] is None or rol in g["roles"]]
+
+
+def _grupos_menu(user):
+    return [g for g in _grupos_de(user) if g["menu"]]
+
+
+def subpestanas(user, active) -> str:
+    """Las pestañas del grupo de la pantalla actual (vacío si la pantalla no pertenece a un grupo)."""
+    for g in _grupos_de(user):
+        if active in g["claves"]:
+            enlaces = "".join(f'<a class="subpestana" href="{h}"{" aria-current=\"page\"" if c == active else ""}>{t}</a>'
+                              for c, h, t in g["pestanas"])
+            return (f'<nav aria-label="{esc(g["titulo"])}" class="subpestanas"><div class="contenedor subpestanas__fila">{enlaces}</div></nav>')
+    return ""
+
+
 def menu_usuario(user, active) -> str:
     """
-    El nombre de la persona abre un menú con lo de su cuenta: Mi plan (donde se paga, se baja de plan o se cancela), la seguridad de
-    su cuenta y Cerrar sesión. Es un <details>: funciona sin JavaScript; un script pequeño lo cierra con Esc o al tocar fuera.
+    El nombre de la persona abre un menú corto: Mi casa (modo, familia y plan), Mi comunidad (solo administración), Mi cuenta y
+    Cerrar sesión. Es un <details>: funciona sin JavaScript; un script pequeño lo cierra con Esc o al tocar fuera.
     """
     def enlace(href, texto, clave=None):
         actual = ' aria-current="page"' if clave and clave == active else ""
@@ -110,16 +149,8 @@ def menu_usuario(user, active) -> str:
             '<span class="menu-usuario__flecha" aria-hidden="true">▾</span><span class="solo-lectores">Menú de tu cuenta</span></summary>'
             '<div class="menu-usuario__panel">'
             f'<div class="menu-usuario__cabecera"><strong>{esc(nombre)}</strong><span>{role_text(user)}</span></div>'
-            + (enlace("/plan", "Mi plan", "plan") + enlace("/familia", "Mi familia", "familia")
-               if user.get("role") in ("resident", "community_admin") else "")
-            + (enlace("/modos", "Modo de la casa", "modos") if user.get("role") in ("resident", "community_admin") else "")
-            + enlace("/asistente", "Pregúntale a tus cámaras", "asistente") + enlace("/comunicados", "Comunicados", "comunicados")
-            + (enlace("/aliadas", "Cuadras aliadas", "aliadas") if user.get("role") == "community_admin" else "")
-            + (enlace("/admin/minipc", "Mini PC", "minipc") + enlace("/mi-comunidad", "Mi comunidad", "mi-comunidad")
-               if user.get("role") == "community_admin" else "")
-            + enlace("/mi-perfil", "Mi perfil", "mi-perfil")
-            + enlace("/cuenta/contrasena", "Cambiar contraseña", "cuenta")
-            + enlace("/alerts#titulo-seguridad", "Seguridad de tu cuenta")
+            + "".join(enlace(g["inicio"], g["titulo"], active if active in g["claves"] else None)
+                      for g in _grupos_menu(user))
             + '<form method="post" action="/logout"><button class="menu-usuario__salir" type="submit">Cerrar sesión</button></form>'
             '</div></details>')
 
@@ -129,8 +160,10 @@ def nav(user, active) -> str:
     La cabecera completa menos su marco: en la primera fila la marca, y a la derecha el usuario con «Cerrar sesión»; en la segunda, las
     pestañas. El vecino ve Cámaras y Alertas; el administrador, además, Panel, Mapa, Pendientes y Equipos.
     """
+    barra = _EN_LA_BARRA.get(active, active)
+
     def pestana(href, texto, clave):
-        actual = ' aria-current="page"' if clave == active else ""
+        actual = ' aria-current="page"' if clave == barra else ""
         return f'<a class="pestana" href="{href}"{actual}>{texto}</a>'
     return ('<div class="contenedor cabecera__fila"><div class="marca">'
             '<span class="marca__nombre pixel">INTIVISION</span><span class="marca__modulo">Guardian</span></div>'
@@ -138,8 +171,9 @@ def nav(user, active) -> str:
             f'{menu_usuario(user, active)}</div></div>'
             '<nav aria-label="Principal" class="cabecera__pestanas"><div class="contenedor cabecera__tabs">'
             + pestana("/cameras", "Cámaras", "camaras") + pestana("/alerts", "Alertas", "alertas")
-            + admin_links(user, active)
-            + '</div></nav>')
+            + pestana("/comunicados", "Comunicados", "comunicados")
+            + admin_links(user, barra)
+            + '</div></nav>' + subpestanas(user, active))
 
 
 _ALERT_LABELS = {"error": "Error", "alerta": "Aviso", "ok": "Listo", "info": "Info"}
@@ -1013,7 +1047,7 @@ def render_invitacion(inv=None, error=None, token="") -> str:
                   + '<label style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="acepta" value="1" required style="margin-top:4px">'
                   '<span class="analisis__descripcion">Acepto que INTIVISION use mi nombre y mi contacto para darme acceso a las cámaras que '
                   'me correspondan y enviarme alertas, y que una IA describa las fotos de los eventos (con los rostros desenfocados antes de '
-                  'enviarlas). Puedo darme de baja cuando quiera.</span></label>'
+                  'enviarlas). Puedo darme de baja cuando quiera. He leído la ' + _enlaces_legales() + '.</span></label>'
                   + (_estado_login(error) if error else "")
                   + '<div><button class="btn" type="submit">Crear mi cuenta</button></div></form>')
     return fill(read_template("recuperar.html"), contenido='<div class="contenedor analisis">' + cuerpo + "</div>").replace(
@@ -1282,12 +1316,17 @@ def render_registro(distritos, datos=None, error=None, abierto=True) -> str:
                   + '<label style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="acepta" value="1" required style="margin-top:4px">'
                     '<span class="analisis__descripcion">Acepto que INTIVISION use mis datos para crear y administrar la comunidad, darme acceso a sus '
                     'cámaras y enviarme alertas, y que una IA describa las fotos de los eventos (con los rostros desenfocados antes de enviarlas). '
-                    'Como administración, me comprometo a invitar solo a personas que estén de acuerdo.</span></label>'
+                    'Como administración, me comprometo a invitar solo a personas que estén de acuerdo. He leído la ' + _enlaces_legales() + '.</span></label>'
                   + (_estado_login(error) if error else "")
                   + '<div><button class="btn" type="submit">Crear mi comunidad</button></div>'
                     '<p class="analisis__descripcion">¿Ya tienes cuenta? <a href="/login">Inicia sesión</a>.</p></form>')
     return fill(read_template("recuperar.html"), contenido='<div class="contenedor analisis">' + cuerpo + "</div>").replace(
         "<title>Recuperar contraseña · INTIVISION</title>", "<title>Crea tu comunidad · INTIVISION</title>", 1)
+
+
+def _enlaces_legales() -> str:
+    return ('<a href="/privacidad" target="_blank" rel="noopener">Política de Privacidad</a> y los '
+            '<a href="/terminos" target="_blank" rel="noopener">Términos y Condiciones</a>')
 
 
 def _pagina(user, activo, titulo, descripcion, cuerpo, notice=None, secciones="") -> str:

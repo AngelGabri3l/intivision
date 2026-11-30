@@ -22,7 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend import db, auth, cameras, pages, alerts, sources, ingest_media, live, pwa  # noqa: E402
 from backend import hitl, dashboard, mapa, planes, evidencia_premium, suscripciones, mercadopago, cuenta, acceso, personas, descripciones  # noqa: E402
-from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas, comunidades  # noqa: E402
+from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas, comunidades, contacto  # noqa: E402
 from backend.pages import fill  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -157,6 +157,8 @@ def cross_site_request(request: Request) -> bool:
     if request.method not in UNSAFE_METHODS:
         return False
     origin = request.headers.get("origin")
+    if request.url.path == "/contacto" and contacto.origen_permitido(origin):
+        return False              # el formulario de la landing: sin sesión ni cookies, solo desde sus dominios
     if origin is not None:
         permitidos = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
         return not (urlparse(origin).netloc == request.headers.get("host") or origin in permitidos)
@@ -847,6 +849,37 @@ def regla_decidir(regla_id: int, accion: str, request: Request, user: dict = Dep
     except aprendizaje.ErrorRegla:
         return _camera_not_found(user)
     return RedirectResponse(f"/cameras/{camara}?m=regla_{accion}", status_code=303)
+
+
+# ---------------------- contacto desde la landing y páginas legales ----------------------
+
+@app.post("/contacto")
+def contacto_recibir(request: Request, nombre: str = Form(""), distrito: str = Form(""), casas: str = Form(""), telefono: str = Form(""),
+                     correo: str = Form(""), comunidad: str = Form(""), camaras: str = Form(""), acepta: str = Form(""),
+                     sitio_web: str = Form("")):
+    """El formulario «Solicita tu instalación» de la landing. Responde JSON; la landing lee la respuesta (CORS solo para sus dominios)."""
+    origin = request.headers.get("origin")
+    cabeceras = {"Vary": "Origin"}
+    if contacto.origen_permitido(origin):
+        cabeceras["Access-Control-Allow-Origin"] = origin.rstrip("/")
+    datos = {"nombre": nombre, "distrito": distrito, "casas": casas, "telefono": telefono, "correo": correo,
+             "comunidad": comunidad, "camaras": camaras, "acepta": acepta, "sitio_web": sitio_web}
+    try:
+        with db.cursor() as cur:
+            contacto.registrar(cur, datos, auth._clean_ip(auth.client_ip(request)))
+    except contacto.ErrorContacto as e:
+        return JSONResponse(status_code=422, content={"ok": False, "error": str(e)}, headers=cabeceras)
+    return JSONResponse(content={"ok": True}, headers=cabeceras)
+
+
+@app.get("/privacidad")
+def privacidad():
+    return RedirectResponse(f"{contacto.base_legal()}/privacidad", status_code=302)
+
+
+@app.get("/terminos")
+def terminos():
+    return RedirectResponse(f"{contacto.base_legal()}/terminos", status_code=302)
 
 
 # ---------------------- registro de comunidades, bienvenida, mini PC, mi comunidad y mi perfil ----------------------

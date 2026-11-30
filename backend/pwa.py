@@ -124,6 +124,13 @@ MENU_CSS = """<style id="menu-usuario-css">
 .menu-usuario__panel a:hover, .menu-usuario__salir:hover { background: hsl(var(--muted)); }
 .menu-usuario__panel a[aria-current="page"] { border-left-color: hsl(var(--accent)); font-weight: 700; }
 .menu-usuario__panel form { margin: 0; border-top: 1px solid hsl(var(--border)); margin-top: 4px; padding-top: 4px; }
+.subpestanas { border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--background)); }
+.subpestanas__fila { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.subpestana { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; font-size: 13px; color: hsl(var(--muted-foreground));
+  text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }
+.subpestana:hover { color: hsl(var(--foreground)); }
+.subpestana[aria-current="page"] { color: hsl(var(--foreground)); border-bottom-color: hsl(var(--accent, var(--foreground))); font-weight: 600; }
+.subpestana:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
 .boton-sos { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; background: hsl(var(--destructive));
   color: hsl(var(--destructive-foreground)); font-weight: 700; font-size: 13px; letter-spacing: .08em; text-decoration: none; border-radius: var(--radius); }
 .boton-sos:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }

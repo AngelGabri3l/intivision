@@ -102,6 +102,18 @@ def reintentar_descripciones(args):
         print(f"{cur.rowcount} evento(s) de las últimas {args.horas} horas volvieron a la cola; se describen en unos minutos.")
 
 
+def contactos(args):
+    from backend import contacto
+    with db.cursor() as cur:
+        filas = contacto.recientes(cur, args.dias)
+    if not filas:
+        print(f"No hay solicitudes de contacto en los últimos {args.dias} días.")
+    for r in filas:
+        print(f"#{r['id']}  {r['created_at']:%d/%m %H:%M}  {r['nombre']}  ·  {r['distrito'] or '-'}  ·  {r['casas'] or '-'} casas  ·  "
+              f"{r['tipo'] or '-'}  ·  cámaras: {'sí' if r['tiene_camaras'] else 'no' if r['tiene_camaras'] is False else '-'}  ·  "
+              f"{r['telefono'] or ''} {r['correo'] or ''}")
+
+
 def activar_comunidad(args):
     from backend import comunidades
     with db.cursor() as cur:
@@ -541,6 +553,9 @@ def main():
     p = sub.add_parser("reintentar-descripciones", help="Vuelve a intentar las descripciones con IA que fallaron")
     p.add_argument("--horas", type=int, default=24, help="cuántas horas hacia atrás (por defecto 24)")
     p.set_defaults(fn=reintentar_descripciones)
+    p = sub.add_parser("contactos", help="Lista las solicitudes de contacto que llegaron desde la landing")
+    p.add_argument("--dias", type=int, default=30)
+    p.set_defaults(fn=contactos)
     p = sub.add_parser("activar-comunidad", help="Activa una comunidad pendiente de pago (por ejemplo, si pagó por otro medio)")
     p.add_argument("--community-slug", required=True)
     p.set_defaults(fn=activar_comunidad)
