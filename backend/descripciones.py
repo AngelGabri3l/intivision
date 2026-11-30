@@ -137,12 +137,51 @@ def instrucciones(detalle: str, motivos: str) -> str:
     return pedido + (f" El detector automático marcó: {motivos}. Si eso no se ve en la imagen, dilo." if motivos else "")
 
 
+_NUMEROS = {"cero": 0, "ninguna": 0, "ninguno": 0, "uno": 1, "una": 1, "un": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5}
+
+
+def _entero(valor):
+    """El número de personas, venga como número, como texto («2», «dos») o no venga: None si no se entiende."""
+    if isinstance(valor, bool):
+        return None
+    if isinstance(valor, (int, float)):
+        return max(0, int(valor))
+    m = re.match(r"\s*(\d+)", str(valor or ""))
+    if m:
+        return int(m.group(1))
+    return _NUMEROS.get(str(valor or "").strip().lower())
+
+
+def interpretar(texto: str):
+    """
+    Lee lo que contestó Claude y devuelve (descripcion, personas|None), o None si no sirve. Es tolerante a lo que un modelo suele hacer:
+    el JSON dentro de una valla ```, una frase antes o después, `personas` como texto o nulo, un JSON cortado a la mitad, o contestar
+    en prosa (entonces la prosa es la descripción y no se sabe cuántas personas ve).
+    """
+    limpio = re.sub(r"^```(?:json)?\s*|\s*```$", "", (texto or "").strip())
+    inicio = limpio.find("{")
+    if inicio >= 0:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(limpio[inicio:])
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and str(obj.get("descripcion") or "").strip():
+            return " ".join(str(obj["descripcion"]).split()), _entero(obj.get("personas"))
+    m = re.search(r'"descripcion"\s*:\s*"((?:[^"\\]|\\.)*)', limpio)          # JSON cortado: se rescata lo escrito
+    if m and m.group(1).strip():
+        mp = re.search(r'"personas"\s*:\s*(\d+)', limpio)
+        return " ".join(m.group(1).replace('\\"', '"').replace("\\n", " ").split()), int(mp.group(1)) if mp else None
+    if limpio and limpio[0] not in "{[" and len(limpio) >= 5:                    # contestó en prosa
+        return " ".join(limpio.split()), None
+    return None
+
+
 def describir(jpeg: bytes, detalle: str, motivos: str) -> dict:
     """Llama a Claude con la foto ya preparada. Devuelve {"descripcion": str, "personas": int}. Lanza ErrorIA."""
     clave = os.environ.get("ANTHROPIC_API_KEY", "")
     if not clave:
         raise ErrorIA("falta ANTHROPIC_API_KEY", transitorio=False)
-    cuerpo = {"model": modelo(), "max_tokens": 300, "system": SISTEMA,
+    cuerpo = {"model": modelo(), "max_tokens": 400, "system": SISTEMA,
               "messages": [{"role": "user", "content": [
                   {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}},
                   {"type": "text", "text": instrucciones(detalle, motivos)}]}]}
@@ -155,17 +194,22 @@ def describir(jpeg: bytes, detalle: str, motivos: str) -> dict:
         raise ErrorIA(f"la API respondió {r.status_code}")
     if r.status_code >= 400:
         raise ErrorIA(f"la API rechazó el pedido ({r.status_code})", transitorio=False)
-    texto = "".join(b.get("text", "") for b in (r.json().get("content") or []) if b.get("type") == "text").strip()
-    texto = re.sub(r"^```(?:json)?\s*|\s*```$", "", texto)
     try:
-        datos = json.loads(texto)
-        desc = " ".join(str(datos["descripcion"]).split())
-        personas = int(datos.get("personas", 0))
-    except (ValueError, KeyError, TypeError):
-        raise ErrorIA("la respuesta no tiene el formato esperado", transitorio=False) from None
+        datos = r.json()
+    except ValueError:
+        raise ErrorIA("la API devolvió algo que no es JSON", transitorio=False) from None
+    if datos.get("stop_reason") == "refusal":
+        raise ErrorIA("Claude no quiso describir esta imagen", transitorio=False)
+    texto = "".join(b.get("text", "") for b in (datos.get("content") or []) if b.get("type") == "text").strip()
+    res = interpretar(texto)
+    if res is None:
+        # Se deja una muestra corta de lo recibido para poder corregirlo (una descripción de escena, con rostros ya desenfocados).
+        raise ErrorIA(f"la respuesta no tiene el formato esperado (empieza con: {texto[:70]!r}, termina por: {datos.get('stop_reason')})",
+                      transitorio=False)
+    desc, personas = res
     if not desc:
         raise ErrorIA("la descripción vino vacía", transitorio=False)
-    return {"descripcion": desc[:LARGO.get(detalle, 600)], "personas": max(0, personas)}
+    return {"descripcion": desc[:LARGO.get(detalle, 600)], "personas": personas}
 
 
 # ------------------------------------------------------------------ la cola
@@ -208,7 +252,7 @@ def procesar_uno(evidence_dir: str) -> bool:
             log.warning("No se pudo describir el evento %s: %s", ev["id"], str(e)[:160])
             return True
         cur.execute("""UPDATE events SET ai_status = 'hecha', ai_description = %s, ai_sees_people = %s, ai_described_at = now(),
-                              ai_attempts = ai_attempts + 1 WHERE id = %s""", (res["descripcion"], res["personas"] > 0, ev["id"]))
+                              ai_attempts = ai_attempts + 1 WHERE id = %s""", (res["descripcion"], None if res["personas"] is None else res["personas"] > 0, ev["id"]))
         cur.execute("""UPDATE alert_deliveries SET desc_status = 'pendiente'
                        WHERE event_id = %s AND status IN ('pending', 'sent') AND desc_status IS NULL""", (ev["id"],))
     return True

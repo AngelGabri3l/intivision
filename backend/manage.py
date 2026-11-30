@@ -94,6 +94,14 @@ def suspender_comunidad(args):
               else "Esa comunidad ya estaba suspendida.")
 
 
+def reintentar_descripciones(args):
+    """Vuelve a poner en cola las descripciones con IA que fallaron (por ejemplo, tras corregir un error de formato)."""
+    with db.cursor() as cur:
+        cur.execute("""UPDATE events SET ai_status = 'pendiente', ai_attempts = 0 WHERE ai_status = 'error'
+                       AND created_at > now() - make_interval(hours => %s)""", (args.horas,))
+        print(f"{cur.rowcount} evento(s) de las últimas {args.horas} horas volvieron a la cola; se describen en unos minutos.")
+
+
 def activar_comunidad(args):
     from backend import comunidades
     with db.cursor() as cur:
@@ -530,6 +538,9 @@ def main():
     p = sub.add_parser("suspender-comunidad", help="Suspende una comunidad: cierra sus sesiones y deja de aceptar sus mini PC")
     p.add_argument("--community-slug", required=True)
     p.set_defaults(fn=suspender_comunidad)
+    p = sub.add_parser("reintentar-descripciones", help="Vuelve a intentar las descripciones con IA que fallaron")
+    p.add_argument("--horas", type=int, default=24, help="cuántas horas hacia atrás (por defecto 24)")
+    p.set_defaults(fn=reintentar_descripciones)
     p = sub.add_parser("activar-comunidad", help="Activa una comunidad pendiente de pago (por ejemplo, si pagó por otro medio)")
     p.add_argument("--community-slug", required=True)
     p.set_defaults(fn=activar_comunidad)
