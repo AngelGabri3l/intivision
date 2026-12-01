@@ -22,7 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend import db, auth, cameras, pages, alerts, sources, ingest_media, live, pwa  # noqa: E402
 from backend import hitl, dashboard, mapa, planes, evidencia_premium, suscripciones, mercadopago, cuenta, acceso, personas, descripciones  # noqa: E402
-from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas, comunidades, contacto  # noqa: E402
+from backend import asistente, comunicados, pasarela, ajustes, modos, aprendizaje, aliadas, comunidades, contacto, dospasos  # noqa: E402
 from backend.pages import fill  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -405,6 +405,13 @@ async def _no_autenticado(request: Request, exc):
     return JSONResponse(status_code=401, content={"error": "No has iniciado sesión.", **({"motivo": motivo} if motivo else {})})
 
 
+@app.exception_handler(auth.NecesitaDosPasos)
+async def _necesita_dos_pasos(request: Request, exc):
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/cuenta/2fa?m=obligatoria", status_code=303)
+    return JSONResponse(status_code=403, content={"error": "Activa la verificación en 2 pasos para continuar.", "codigo": "dos_pasos"})
+
+
 @app.exception_handler(auth.Forbidden)
 async def _sin_permiso(request: Request, exc):
     return JSONResponse(status_code=403, content={"error": "No tienes permiso para esto."})
@@ -429,6 +436,7 @@ def render_login(message=None, status_code=200, tipo="error", identifier=""):
 # Los únicos mensajes que `/login?m=...` puede mostrar: texto fijo del servidor, nunca lo que venga en la dirección.
 LOGIN_NOTICES = {
     "expirada": ("Tu sesión terminó por inactividad. Inicia sesión de nuevo.", "alerta"),
+    "verificacion": ("La verificación en 2 pasos venció o tuvo demasiados intentos. Inicia sesión de nuevo.", "alerta"),
     "cerrada": ("Tu sesión se cerró desde otro dispositivo. Inicia sesión de nuevo.", "alerta"),
     "todas": ("Cerraste sesión en todos tus dispositivos.", "ok"),
     "clave_cambiada": ("Tu contraseña se cambió. Inicia sesión con la nueva.", "ok"),
@@ -469,11 +477,55 @@ def login_submit(request: Request, identifier: str = Form(""), password: str = F
         cur.execute("SELECT status FROM communities WHERE id = %s", (user["community_id"],))
         if (cur.fetchone() or {}).get("status") == "suspendida":     # contraseña correcta: se puede decir el motivo
             return render_login("Tu comunidad está suspendida. Escríbenos para revisarlo.", 403, "error", identifier)
+        paso = dospasos.paso_al_entrar(cur, user, request.cookies.get(dospasos.COOKIE_DISPOSITIVO))
+        pendiente = dospasos.crear_pendiente(cur, user["id"]) if paso == "codigo" else None
+    if pendiente:                                    # contraseña correcta, falta el código de la app: todavía NO hay sesión
+        response = RedirectResponse("/login/2fa", status_code=303)
+        response.set_cookie(dospasos.COOKIE_PENDIENTE, pendiente, max_age=dospasos.PENDIENTE_S, httponly=True,
+                            secure=auth.cookie_is_secure(request), samesite="strict", path="/login")
+        return response
+    return _abrir_sesion(request, user, ip)
+
+
+def _abrir_sesion(request, user, ip, recordar_dispositivo=None):
     token = auth.create_session(user["id"], ip, request.headers.get("user-agent"), role=user["role"])
     log.info("Inicio de sesión de %s desde %s.", user["id"], ip)
     response = RedirectResponse("/", status_code=303)
     auth.set_session_cookie(response, request, token, user["role"])
+    if recordar_dispositivo:
+        response.set_cookie(dospasos.COOKIE_DISPOSITIVO, recordar_dispositivo, max_age=dospasos.DISPOSITIVO_DIAS * 86400, httponly=True,
+                            secure=auth.cookie_is_secure(request), samesite="strict", path="/")
+    response.delete_cookie(dospasos.COOKIE_PENDIENTE, path="/login")
     return response
+
+
+@app.get("/login/2fa", response_class=HTMLResponse)
+def login_2fa_page(request: Request):
+    with db.cursor() as cur:
+        valido = dospasos.pendiente_valido(cur, request.cookies.get(dospasos.COOKIE_PENDIENTE))
+    if not valido:
+        return RedirectResponse("/login?m=verificacion", status_code=303)
+    return HTMLResponse(pages.render_login_2fa(), headers=_PAGINA_PRIVADA)
+
+
+@app.post("/login/2fa", response_class=HTMLResponse)
+def login_2fa(request: Request, codigo: str = Form(""), recordar: str = Form("")):
+    """El segundo paso: el código de la app (o uno de recuperación). Recién aquí se abre la sesión."""
+    ip = auth.client_ip(request)
+    if auth.throttled(ip):
+        return HTMLResponse(pages.render_login_2fa("Demasiados intentos desde esta conexión. Espera unos minutos."), status_code=429,
+                            headers=_PAGINA_PRIVADA)
+    with db.cursor() as cur:
+        user, metodo, error = dospasos.resolver_pendiente(cur, request.cookies.get(dospasos.COOKIE_PENDIENTE), codigo)
+        dispositivo = dospasos.recordar(cur, user["id"], request.headers.get("user-agent")) if (user and recordar == "1") else None
+    if error:                                        # la transacción ya guardó el intento fallido
+        auth.register_failure(ip)
+        with db.cursor() as cur:
+            sigue = dospasos.pendiente_valido(cur, request.cookies.get(dospasos.COOKIE_PENDIENTE))
+        if not sigue:
+            return RedirectResponse("/login?m=verificacion", status_code=303)
+        return HTMLResponse(pages.render_login_2fa(error), status_code=401, headers=_PAGINA_PRIVADA)
+    return _abrir_sesion(request, user, ip, dispositivo)
 
 
 @app.post("/session/ping")
@@ -578,6 +630,7 @@ PERSONAS_NOTICES = {
     "suspendida": ("ok", "Cuenta suspendida: se cerraron sus sesiones."), "reactivada": ("ok", "Cuenta reactivada."),
     "rol": ("ok", "Rol cambiado. Sus sesiones se cerraron para que entre con el rol nuevo."), "sesiones": ("ok", "Se cerraron sus sesiones."),
     "baja": ("ok", "La persona quedó dada de baja: sus cámaras están sin asignar en «Equipos»."), "revocada": ("ok", "Invitación revocada."),
+    "dospasos": ("ok", "Verificación en 2 pasos reiniciada y sesiones cerradas: la persona deberá activarla de nuevo."),
     "confirmacion": ("error", "Para dar de baja escribe exactamente BAJA."), "no_existe": ("error", "No existe esa invitación o persona."),
     "familiar_quitado": ("ok", "Familiar quitado: ya no ve tus cámaras."), "camaras": ("ok", "Cámaras compartidas actualizadas."),
 }
@@ -648,6 +701,9 @@ def personas_accion(uid: str, accion: str, request: Request, rol: str = Form("")
             elif accion == "sesiones":
                 personas.cerrar_sesiones(cur, user, uid)
                 destino = "sesiones"
+            elif accion == "dospasos":
+                personas.reiniciar_dos_pasos(cur, user, uid)
+                destino = "dospasos"
             elif accion == "enlace":
                 nombre, token = personas.enlace_contrasena(cur, user, uid)
                 destino = None
@@ -851,6 +907,78 @@ def regla_decidir(regla_id: int, accion: str, request: Request, user: dict = Dep
     return RedirectResponse(f"/cameras/{camara}?m=regla_{accion}", status_code=303)
 
 
+# ---------------------- verificación en 2 pasos (Mi cuenta) ----------------------
+
+DOSPASOS_NOTICES = {"obligatoria": ("alerta", "Para seguir administrando tu comunidad activa la verificación en 2 pasos."),
+                    "desactivada": ("ok", "Verificación en 2 pasos desactivada."), "quitado": ("ok", "Dispositivo quitado."),
+                    "quitados": ("ok", "Se quitaron todos tus dispositivos de confianza: la próxima vez te pediremos el código.")}
+
+
+def _dospasos_response(request, user, notice=None, preparacion=None, codigos=None, status=200):
+    with db.cursor() as cur:
+        e, disp = dospasos.estado(cur, user["id"]), dospasos.dispositivos(cur, user["id"])
+    return HTMLResponse(pwa.inject(pages.render_dospasos(user, e, disp, notice, preparacion, codigos), request.state.csp_nonce),
+                        status_code=status, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/cuenta/2fa", response_class=HTMLResponse)
+def dospasos_page(request: Request, m: str = "", user: dict = Depends(auth.current_user)):
+    return _dospasos_response(request, user, DOSPASOS_NOTICES.get(m))
+
+
+@app.post("/cuenta/2fa/iniciar", response_class=HTMLResponse)
+def dospasos_iniciar(request: Request, user: dict = Depends(auth.current_user)):
+    try:
+        with db.cursor() as cur:
+            preparacion = dospasos.iniciar(cur, user)
+    except dospasos.ErrorDosPasos as e:
+        return _dospasos_response(request, user, ("error", str(e)), status=503)
+    return _dospasos_response(request, user, preparacion=preparacion)
+
+
+@app.post("/cuenta/2fa/confirmar", response_class=HTMLResponse)
+def dospasos_confirmar(request: Request, codigo: str = Form(""), user: dict = Depends(auth.current_user)):
+    try:
+        with db.cursor() as cur:
+            codigos = dospasos.confirmar(cur, user, codigo)
+    except dospasos.ErrorDosPasos as e:
+        return _dospasos_response(request, user, ("error", str(e)), status=422)
+    return _dospasos_response(request, user, ("ok", "Verificación en 2 pasos activada."), codigos=codigos)
+
+
+@app.post("/cuenta/2fa/codigos", response_class=HTMLResponse)
+def dospasos_codigos(request: Request, codigo: str = Form(""), user: dict = Depends(auth.current_user)):
+    with db.cursor() as cur:
+        problema = dospasos.exigir_codigo(cur, user, codigo)
+    if problema:
+        return _dospasos_response(request, user, ("error", problema), status=422)
+    with db.cursor() as cur:
+        codigos = dospasos.regenerar_codigos(cur, user)
+    return _dospasos_response(request, user, ("ok", "Códigos nuevos: los anteriores ya no sirven."), codigos=codigos)
+
+
+@app.post("/cuenta/2fa/desactivar", response_class=HTMLResponse)
+def dospasos_desactivar(request: Request, clave: str = Form(""), codigo: str = Form(""), user: dict = Depends(auth.current_user)):
+    with db.cursor() as cur:
+        problema = dospasos.comprobar_identidad(cur, user, clave, codigo, permitir_recuperacion=True)
+    if problema:
+        return _dospasos_response(request, user, ("error", problema), status=422)
+    with db.cursor() as cur:
+        dospasos.desactivar(cur, user)
+    return RedirectResponse("/cuenta/2fa?m=desactivada", status_code=303)
+
+
+@app.post("/cuenta/2fa/dispositivos/{device_id}/quitar")
+def dospasos_quitar(device_id: str, user: dict = Depends(auth.current_user)):
+    with db.cursor() as cur:
+        if device_id == "todos":
+            dospasos.quitar_dispositivos(cur, user["id"])
+            return RedirectResponse("/cuenta/2fa?m=quitados", status_code=303)
+        if device_id.isdigit():
+            dospasos.quitar_dispositivos(cur, user["id"], int(device_id))
+    return RedirectResponse("/cuenta/2fa?m=quitado", status_code=303)
+
+
 # ---------------------- contacto desde la landing y páginas legales ----------------------
 
 @app.post("/contacto")
@@ -941,7 +1069,11 @@ def minipc_page(request: Request, m: str = "", user: dict = Depends(auth.require
 
 
 @app.post("/admin/minipc", response_class=HTMLResponse)
-def minipc_agregar(request: Request, nombre: str = Form(""), user: dict = Depends(auth.require_admin)):
+def minipc_agregar(request: Request, nombre: str = Form(""), codigo: str = Form(""), user: dict = Depends(auth.require_admin)):
+    with db.cursor() as cur:                         # en su propia transacción: un código malo queda contado
+        problema = dospasos.exigir_codigo(cur, user, codigo)
+    if problema:
+        return _minipc_response(request, user, ("error", problema), status=422)
     try:
         with db.cursor() as cur:
             pc, token = comunidades.agregar_mini_pc(cur, user, nombre)
@@ -951,7 +1083,12 @@ def minipc_agregar(request: Request, nombre: str = Form(""), user: dict = Depend
 
 
 @app.post("/admin/minipc/{device_id}/{accion}", response_class=HTMLResponse)
-def minipc_accion(device_id: str, accion: str, request: Request, user: dict = Depends(auth.require_admin)):
+def minipc_accion(device_id: str, accion: str, request: Request, codigo: str = Form(""), user: dict = Depends(auth.require_admin)):
+    if accion == "regenerar":
+        with db.cursor() as cur:
+            problema = dospasos.exigir_codigo(cur, user, codigo)
+        if problema:
+            return _minipc_response(request, user, ("error", problema), status=422)
     try:
         with db.cursor() as cur:
             if accion == "regenerar":
@@ -998,10 +1135,21 @@ def mi_perfil_page(request: Request, m: str = "", user: dict = Depends(auth.curr
 
 @app.post("/mi-perfil", response_class=HTMLResponse)
 def mi_perfil_guardar(request: Request, nombre: str = Form(""), telefono: str = Form(""), email: str = Form(""), clave: str = Form(""),
-                      user: dict = Depends(auth.current_user)):
+                      codigo: str = Form(""), user: dict = Depends(auth.current_user)):
+    with db.cursor() as cur:
+        actual = comunidades.perfil(cur, user)
+    verificado = False
+    if " ".join((email or "").split()).lower() != (actual["email"] or ""):
+        with db.cursor() as cur:                     # en su propia transacción: una contraseña o un código malo queda contado
+            problema = dospasos.comprobar_identidad(cur, user, clave, codigo)
+        if problema:
+            return HTMLResponse(pwa.inject(pages.render_mi_perfil(user, dict(actual, full_name=nombre or actual["full_name"]),
+                                                                  ("error", "Para cambiar tu correo: " + problema)),
+                                           request.state.csp_nonce), status_code=422)
+        verificado = True
     try:
         with db.cursor() as cur:
-            comunidades.actualizar_perfil(cur, user, nombre, telefono, email, clave)
+            comunidades.actualizar_perfil(cur, user, nombre, telefono, email, verificado)
     except comunidades.ErrorComunidad as e:
         with db.cursor() as cur:
             p = comunidades.perfil(cur, user)
@@ -2320,7 +2468,7 @@ def alerts_page(request: Request, m: str = "", user: dict = Depends(auth.current
     return _alerts_response(request, user, notice=ALERT_NOTICES.get(m))
 
 
-def _confirmar_clave(request, user, password, ip):
+def _confirmar_clave(request, user, password, ip, codigo=""):
     """
     Vincular o desvincular el Telegram cambia a dónde llegan los enlaces de recuperación y las fotos de las cámaras: no basta una sesión
     abierta (podría ser una sesión robada), hay que escribir la contraseña. Devuelve el mensaje de error, o None si está bien.
@@ -2329,15 +2477,18 @@ def _confirmar_clave(request, user, password, ip):
         return "Demasiados intentos desde esta conexión. Espera unos minutos."
     with db.cursor() as cur:
         ok, mensaje = cuenta.verificar_clave(cur, user["id"], password)
+        if ok:
+            mensaje = dospasos.exigir_codigo(cur, user, codigo)
+            ok = mensaje is None
     if not ok:
         auth.register_failure(ip)
     return None if ok else mensaje
 
 
 @app.post("/alerts/link", response_class=HTMLResponse)
-def alerts_link(request: Request, password: str = Form(""), user: dict = Depends(auth.current_user)):
+def alerts_link(request: Request, password: str = Form(""), codigo: str = Form(""), user: dict = Depends(auth.current_user)):
     ip = auth.client_ip(request)
-    mal = _confirmar_clave(request, user, password, ip)
+    mal = _confirmar_clave(request, user, password, ip, codigo)
     if mal:
         return _alerts_response(request, user, notice=("error", mal), status=400)
     link, problema = alerts.create_link(user)
@@ -2347,8 +2498,8 @@ def alerts_link(request: Request, password: str = Form(""), user: dict = Depends
 
 
 @app.post("/alerts/unlink")
-def alerts_unlink(request: Request, password: str = Form(""), user: dict = Depends(auth.current_user)):
-    mal = _confirmar_clave(request, user, password, auth.client_ip(request))
+def alerts_unlink(request: Request, password: str = Form(""), codigo: str = Form(""), user: dict = Depends(auth.current_user)):
+    mal = _confirmar_clave(request, user, password, auth.client_ip(request), codigo)
     if mal:
         return _alerts_response(request, user, notice=("error", mal), status=400)
     alerts.unlink(user["id"])

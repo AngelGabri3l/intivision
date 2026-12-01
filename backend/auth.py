@@ -197,7 +197,8 @@ def user_from_token(token: Optional[str]) -> Optional[dict]:
         return None
     with db.cursor() as cur:
         cur.execute(
-            """SELECT u.id, u.community_id, u.role, u.full_name, s.created_at, now() AS ahora
+            """SELECT u.id, u.community_id, u.role, u.full_name, s.created_at, now() AS ahora,
+                      u.totp_enabled_at IS NOT NULL AS mfa_activa, u.mfa_deadline AS mfa_plazo
                FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN communities c ON c.id = u.community_id
                WHERE s.token_hash = %s AND s.revoked_at IS NULL
                  AND s.expires_at > now() AND u.status = 'active' AND coalesce(c.status, 'activa') <> 'suspendida'""",
@@ -208,7 +209,7 @@ def user_from_token(token: Optional[str]) -> Optional[dict]:
     _, maximo = session_policy(row["role"])
     if (row["ahora"] - row["created_at"]).total_seconds() >= maximo:
         return None                      # pasó la duración máxima de su rol, aunque siga activa
-    return {k: row[k] for k in ("id", "community_id", "role", "full_name")}
+    return {k: row[k] for k in ("id", "community_id", "role", "full_name", "mfa_activa", "mfa_plazo")}
 
 
 def renew_session(token: Optional[str], role: str):
@@ -244,7 +245,9 @@ def revoke_all_sessions(user_id) -> int:
     """Cierra todas las sesiones abiertas de una persona. Devuelve cuántas eran."""
     with db.cursor() as cur:
         cur.execute("UPDATE sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL AND expires_at > now()", (user_id,))
-        return cur.rowcount
+        n = cur.rowcount
+        cur.execute("DELETE FROM trusted_devices WHERE user_id = %s", (user_id,))      # «todos los dispositivos» incluye los de confianza
+        return n
 
 
 def revoke_session(token: Optional[str]):
@@ -281,9 +284,16 @@ def current_user(request: Request) -> dict:
     return user
 
 
+class NecesitaDosPasos(Exception):
+    """Administrador sin verificación en 2 pasos cuyo plazo ya venció: se le lleva a activarla."""
+
+
 def require_admin(user: dict = Depends(current_user)) -> dict:
     if user["role"] != "community_admin":
         raise Forbidden()
+    from backend import dospasos
+    if dospasos.obligatoria_vencida(user):
+        raise NecesitaDosPasos()
     return user
 
 

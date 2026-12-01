@@ -343,9 +343,11 @@ def perfil(cur, user) -> dict:
     return dict(cur.fetchone())
 
 
-def actualizar_perfil(cur, user, nombre, telefono, email, clave) -> None:
-    """Nombre y teléfono se cambian directo; el correo (es el usuario para entrar) pide la contraseña actual."""
-    from backend import cuenta
+def actualizar_perfil(cur, user, nombre, telefono, email, verificado=False) -> None:
+    """
+    Nombre y teléfono se cambian directo. El correo (es el usuario para entrar) exige `verificado`: la contraseña y el código de la
+    app se comprueban ANTES, en otra transacción (así los intentos fallidos quedan guardados y cuentan para el bloqueo).
+    """
     nombre = _limpio(nombre, 80)
     telefono = re.sub(r"[\s\-()]", "", str(telefono or ""))
     email = _limpio(email, 254).lower()
@@ -357,9 +359,8 @@ def actualizar_perfil(cur, user, nombre, telefono, email, clave) -> None:
     if email != (actual["email"] or ""):
         if not _CORREO.fullmatch(email):
             raise ErrorComunidad("Escribe un correo válido.")
-        ok, mensaje = cuenta.verificar_clave(cur, user["id"], clave)
-        if not ok:
-            raise ErrorComunidad("Para cambiar tu correo escribe tu contraseña actual. " + (mensaje or ""))
+        if not verificado:
+            raise ErrorComunidad("Para cambiar tu correo escribe tu contraseña actual.")
     if not email and not telefono:
         raise ErrorComunidad("Necesitas un correo o un teléfono para entrar.")
     cur.execute("SELECT 1 FROM users WHERE id <> %s AND (lower(email) = %s OR (phone IS NOT NULL AND phone = %s))",

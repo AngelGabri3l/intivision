@@ -217,6 +217,7 @@ def aceptar(cur, token, clave, confirmacion, acepta, ip=None):
 def listar(cur, admin) -> list[dict]:
     from backend import planes
     cur.execute(f"""SELECT u.id::text AS id, u.full_name, u.role, u.status, u.email, u.phone, u.last_login_at, u.created_at,
+                           u.totp_enabled_at IS NOT NULL AS mfa_activa,
                            s.full_name AS vecino,
                            (SELECT count(*) FROM cameras c WHERE c.user_id = u.id AND c.is_active) AS camaras,
                            (SELECT count(*) FROM users f WHERE f.sponsor_id = u.id AND f.role = 'family' AND f.status = 'active') AS familiares,
@@ -297,8 +298,19 @@ def cerrar_sesiones(cur, admin, uid) -> tuple[str, int]:
     u = _objetivo(cur, admin, uid)
     cur.execute("UPDATE sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (u["id"],))
     n = cur.rowcount
+    cur.execute("DELETE FROM trusted_devices WHERE user_id = %s", (u["id"],))
     _auditar(cur, admin, "user_sessions_closed", u["id"], {"sesiones": n})
     return u["full_name"], n
+
+
+def reiniciar_dos_pasos(cur, admin, uid) -> str:
+    """La administración reinicia la verificación en 2 pasos de alguien que perdió su teléfono (luego la vuelve a activar)."""
+    from backend import dospasos
+    u = _objetivo(cur, admin, uid)
+    dospasos.reiniciar(cur, u["id"], por=f"administracion:{admin['id']}")
+    cur.execute("UPDATE sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (u["id"],))
+    _auditar(cur, admin, "user_mfa_reset", u["id"])
+    return u["full_name"]
 
 
 def dar_de_baja(cur, admin, uid):

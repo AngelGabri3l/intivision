@@ -41,6 +41,7 @@ services:
       - REGISTRO_ABIERTO=${REGISTRO_ABIERTO:-1}         # 1 = cualquiera crea su comunidad en /registro (se activa con su primer pago)
       - LANDING_ORIGINS=${LANDING_ORIGINS:-}             # dominios extra de la landing que pueden enviar el formulario de contacto
       - LEGAL_BASE_URL=${LEGAL_BASE_URL:-https://intivision.online}   # dónde están Privacidad y Términos
+      - MFA_CLAVE=${MFA_CLAVE:-}                         # cifra las claves de la verificación en 2 pasos (im generar-clave-mfa); NO la cambies después
     volumes:
       - ./config.yaml:/app/config.yaml:ro    
       - ./events:/app/events                  

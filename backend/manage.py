@@ -102,6 +102,22 @@ def reintentar_descripciones(args):
         print(f"{cur.rowcount} evento(s) de las últimas {args.horas} horas volvieron a la cola; se describen en unos minutos.")
 
 
+def reset_2fa(args):
+    """Soporte: reinicia la verificación en 2 pasos de quien perdió su teléfono y sus códigos. VERIFICA SU IDENTIDAD ANTES."""
+    from backend import dospasos
+    with db.cursor() as cur:
+        u = find_user(cur, args.user)
+        dospasos.reiniciar(cur, u["id"], por="terminal")
+        cur.execute("UPDATE sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (u["id"],))
+    print("Verificación en 2 pasos reiniciada y sesiones cerradas: la persona entra solo con su contraseña y debe activarla de nuevo.")
+
+
+def generar_clave_mfa(args):
+    """Imprime una clave nueva para MFA_CLAVE. Se usa UNA vez: si cambias la clave, nadie con la verificación activa podrá entrar."""
+    from cryptography.fernet import Fernet
+    print(Fernet.generate_key().decode())
+
+
 def contactos(args):
     from backend import contacto
     with db.cursor() as cur:
@@ -553,6 +569,11 @@ def main():
     p = sub.add_parser("reintentar-descripciones", help="Vuelve a intentar las descripciones con IA que fallaron")
     p.add_argument("--horas", type=int, default=24, help="cuántas horas hacia atrás (por defecto 24)")
     p.set_defaults(fn=reintentar_descripciones)
+    p = sub.add_parser("reset-2fa", help="Reinicia la verificación en 2 pasos de alguien que perdió su teléfono (verifica su identidad antes)")
+    p.add_argument("--user", required=True, help="correo o teléfono")
+    p.set_defaults(fn=reset_2fa)
+    p = sub.add_parser("generar-clave-mfa", help="Imprime una clave nueva para MFA_CLAVE (se configura una sola vez)")
+    p.set_defaults(fn=generar_clave_mfa)
     p = sub.add_parser("contactos", help="Lista las solicitudes de contacto que llegaron desde la landing")
     p.add_argument("--dias", type=int, default=30)
     p.set_defaults(fn=contactos)

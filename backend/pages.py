@@ -101,7 +101,8 @@ GRUPOS = [
     {"id": "comunidad", "titulo": "Mi comunidad", "roles": ("community_admin",), "menu": True,
      "pestanas": [("mi-comunidad", "/mi-comunidad", "Datos"), ("aliadas", "/aliadas", "Cuadras aliadas")]},
     {"id": "cuenta", "titulo": "Mi cuenta", "roles": None, "menu": True,
-     "pestanas": [("mi-perfil", "/mi-perfil", "Perfil"), ("cuenta", "/cuenta/contrasena", "Contraseña")]},
+     "pestanas": [("mi-perfil", "/mi-perfil", "Perfil"), ("cuenta", "/cuenta/contrasena", "Contraseña"),
+                  ("dospasos", "/cuenta/2fa", "Verificación en 2 pasos")]},
     {"id": "camaras", "titulo": "Cámaras", "roles": ("resident", "community_admin"), "menu": False,
      "pestanas": [("camaras", "/cameras", "Cámaras"), ("asistente", "/asistente", "Pregúntale a tus cámaras")]},
     {"id": "panel", "titulo": "Panel", "roles": ("community_admin",), "menu": False,
@@ -121,6 +122,17 @@ def _grupos_de(user):
 
 def _grupos_menu(user):
     return [g for g in _grupos_de(user) if g["menu"]]
+
+
+def aviso_dos_pasos(user) -> str:
+    """Administración sin verificación en 2 pasos: recordatorio con la fecha límite (si el servidor ya puede activarla)."""
+    from backend import dospasos
+    if user.get("role") != "community_admin" or user.get("mfa_activa") or not user.get("mfa_plazo") or not dospasos.configurado():
+        return ""
+    fecha = suscripciones_fecha(user["mfa_plazo"])
+    return (f'<div class="contenedor" role="note" style="margin-top:12px;padding:10px 14px;border:2px solid hsl(var(--accent, var(--ring)))">'
+            f'Para administrar la comunidad necesitas la verificación en 2 pasos. Actívala antes del {fecha} en '
+            '<a href="/cuenta/2fa">Mi cuenta</a>.</div>')
 
 
 def subpestanas(user, active) -> str:
@@ -175,7 +187,7 @@ def nav(user, active) -> str:
             + pestana("/cameras", "Cámaras", "camaras") + pestana("/alerts", "Alertas", "alertas")
             + pestana("/comunicados", "Comunicados", "comunicados")
             + admin_links(user, barra)
-            + '</div></nav>' + subpestanas(user, active))
+            + '</div></nav>' + subpestanas(user, active) + aviso_dos_pasos(user))
 
 
 _ALERT_LABELS = {"error": "Error", "alerta": "Aviso", "ok": "Listo", "info": "Info"}
@@ -534,12 +546,22 @@ def render_equipos(user, nonce) -> str:
                 script=read_template("equipos.js"))
 
 
-def _campo_confirmar(id_) -> str:
+def campo_codigo(user, id_="codigo-app", etiqueta="Código de tu app autenticadora") -> str:
+    """El código de la app para acciones delicadas: aparece solo si la persona tiene la verificación en 2 pasos activa."""
+    if not (user or {}).get("mfa_activa"):
+        return ""
+    return (f'<div class="campo"><label class="campo__etiqueta" for="{id_}">{etiqueta}</label>'
+            f'<input class="campo__entrada" id="{id_}" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" '
+            'pattern="[0-9]{6}" required></div>')
+
+
+def _campo_confirmar(id_, user=None) -> str:
     return (f'<div class="campo"><label class="campo__etiqueta" for="{id_}">Tu contraseña, para confirmar</label>'
-            f'<input class="campo__entrada" id="{id_}" name="password" type="password" autocomplete="current-password" maxlength="1024" required></div>')
+            f'<input class="campo__entrada" id="{id_}" name="password" type="password" autocomplete="current-password" maxlength="1024" required></div>'
+            + campo_codigo(user, f"{id_}-codigo"))
 
 
-def _linked_panel(channel) -> str:
+def _linked_panel(channel, user=None) -> str:
     activo = channel["is_active"]
     estado = ('<span class="punto punto--activa"></span> Vinculado · alertas activas' if activo
               else '<span class="punto"></span> Vinculado · alertas en pausa')
@@ -555,7 +577,7 @@ def _linked_panel(channel) -> str:
             f'<div><button class="btn" type="submit">Guardar</button></div></form>'
             f'<div class="canal__acciones">'
             f'<form method="post" action="/alerts/test"><button class="btn btn--texto" type="submit">Enviar mensaje de prueba</button></form>'
-            f'<form method="post" action="/alerts/unlink">{_campo_confirmar("clave-desvincular")}'
+            f'<form method="post" action="/alerts/unlink">{_campo_confirmar("clave-desvincular", user)}'
             f'<button class="btn btn--texto" type="submit">Desvincular</button></form></div>'
             f'<p class="zona__ayuda">Desvincular detiene los avisos nuevos; los mensajes que ya llegaron siguen en tu Telegram.</p>')
 
@@ -589,7 +611,7 @@ def render_alerts(user, channel, configured, recent, notice=None, link=None) -> 
                  f'<p class="canal__enlace">{esc(link)}</p>'
                  f'<div><a class="btn btn--texto" href="/alerts">Ya lo abrí, actualizar</a></div></div>')
     elif channel and channel["verified_at"]:
-        panel = _linked_panel(channel)
+        panel = _linked_panel(channel, user)
     else:
         pendiente = ""
         if channel and channel["link_pending"]:
@@ -597,7 +619,7 @@ def render_alerts(user, channel, configured, recent, notice=None, link=None) -> 
                          f'Si lo perdiste, genera otro.</p>')
         panel = ('<div class="canal"><p class="canal__texto">Recibe en tu celular una foto cada vez que se detecte algo en '
                  'tus cámaras. Los avisos de una cámara los recibe solo su dueño.</p>' + pendiente +
-                 '<form method="post" action="/alerts/link">' + _campo_confirmar("clave-vincular")
+                 '<form method="post" action="/alerts/link">' + _campo_confirmar("clave-vincular", user)
                  + '<button class="btn" type="submit">' + ('Generar otro enlace' if pendiente else 'Vincular Telegram') + '</button></form></div>')
     if recent:
         avisos = "".join(delivery_row(r) for r in recent)
@@ -945,6 +967,9 @@ def _acciones_persona(p, yo) -> str:
     if activa:
         partes.append(f'<form method="post" action="{base}/enlace"><button class="btn btn--texto" type="submit">Enlace para cambiar su contraseña</button></form>')
     partes.append(f'<form method="post" action="{base}/sesiones"><button class="btn btn--texto" type="submit">Cerrar sus sesiones</button></form>')
+    if p.get("mfa_activa"):
+        partes.append(f'<form method="post" action="{base}/dospasos"><button class="btn btn--texto" type="submit">'
+                      'Reiniciar su verificación en 2 pasos (perdió su teléfono)</button></form>')
     partes.append(f'<form method="post" action="{base}/baja"><label for="baja-{esc(p["id"])}">Escribe BAJA para darla de baja</label>'
                   f'<input type="text" id="baja-{esc(p["id"])}" name="confirmacion" autocomplete="off" required>'
                   '<button class="btn btn--peligro" type="submit">Dar de baja</button></form>')
@@ -1371,15 +1396,17 @@ def render_minipc(user, e, lista, notice=None, token=None, pc=None, base="") -> 
     else:
         limite = e["limite_mini_pc"]
         partes.append('<form method="post" action="/admin/minipc" class="form-columna"><label for="nombre-pc">Nombre de la mini PC</label>'
-                      '<input id="nombre-pc" name="nombre" maxlength="40" placeholder="mini-pc-1" required>'
-                      '<div><button class="btn" type="submit">Agregar mini PC</button></div>'
+                      '<input id="nombre-pc" name="nombre" maxlength="40" placeholder="mini-pc-1" required>' + campo_codigo(user, "codigo-nueva-pc")
+                      + '<div><button class="btn" type="submit">Agregar mini PC</button></div>'
                       + (f'<p class="analisis__descripcion">Tu comunidad puede tener hasta {limite} mini PC.</p>' if limite else "") + '</form>')
     filas = []
     for p in lista:
         estado = {"active": "Activa", "pending": "Pendiente", "revoked": "Revocada"}.get(p["status"], p["status"])
         visto = suscripciones_fecha(p["last_seen_at"]) if p["last_seen_at"] else "nunca"
         acciones = "" if p["status"] == "revoked" else (
-            f'<form method="post" action="/admin/minipc/{esc(p["id"])}/regenerar" style="display:inline"><button class="btn btn--texto" type="submit">Regenerar token</button></form> '
+            f'<form method="post" action="/admin/minipc/{esc(p["id"])}/regenerar" style="display:inline">'
+            + campo_codigo(user, f"codigo-regenerar-{esc(p['id'])}", "Código de tu app, para regenerar")
+            + '<button class="btn btn--texto" type="submit">Regenerar token</button></form> '
             f'<form method="post" action="/admin/minipc/{esc(p["id"])}/revocar" style="display:inline"><button class="btn btn--texto" type="submit">Revocar</button></form>')
         filas.append(f'<tr><td>{esc(p["name"])}</td><td>{estado}</td><td>{esc(p["version"] or "")}</td><td>{visto}</td><td>{acciones}</td></tr>')
     tabla = ('<div class="tabla-personas__envoltura"><table class="tabla-personas"><thead><tr><th>Mini PC</th><th>Estado</th><th>Versión</th>'
@@ -1413,5 +1440,90 @@ def render_mi_perfil(user, p, notice=None) -> str:
               f'<label for="email">Correo (tu usuario para entrar)</label><input id="email" name="email" type="email" maxlength="254" value="{esc(p["email"] or "")}" autocomplete="email">'
               '<label for="clave">Contraseña actual (solo si cambias tu correo)</label>'
               '<input id="clave" name="clave" type="password" maxlength="1024" autocomplete="current-password">'
-              '<div><button class="btn" type="submit">Guardar</button></div></form>')
+              + (('<label for="codigo-perfil">Código de tu app (solo si cambias tu correo)</label>'
+                  '<input id="codigo-perfil" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6">') if user.get("mfa_activa") else "")
+              + '<div><button class="btn" type="submit">Guardar</button></div></form>')
     return _pagina(user, "mi-perfil", "Mi perfil", "Tus datos de contacto.", cuerpo, notice)
+
+
+
+# ------------------------------------------------------------------ verificación en 2 pasos
+
+def render_login_2fa(error=None) -> str:
+    """El segundo paso al entrar: el código de la app (o uno de recuperación) y «recordar este dispositivo 30 días»."""
+    cuerpo = ('<div class="analisis__texto"><h1 class="analisis__titulo pixel" id="titulo-acceso">Verificación en 2 pasos</h1>'
+              '<p class="analisis__descripcion">Abre tu app autenticadora (por ejemplo, Microsoft Authenticator) y escribe el código de '
+              '6 dígitos de INTIVISION.</p></div>'
+              '<form class="formulario" method="post" action="/login/2fa" autocomplete="off">'
+              '<div class="campo"><label class="campo__etiqueta" for="codigo">Código</label>'
+              '<input class="campo__entrada" id="codigo" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="9" '
+              'autofocus required></div>'
+              '<label style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="recordar" value="1" style="margin-top:4px">'
+              '<span class="analisis__descripcion">Recordar este dispositivo 30 días. <strong>Solo en tu dispositivo personal.</strong> '
+              'La contraseña se pide siempre.</span></label>'
+              + (_estado_login(error) if error else "")
+              + '<div><button class="btn" type="submit">Entrar</button></div>'
+              '<p class="analisis__descripcion">¿No tienes tu teléfono? Escribe uno de tus códigos de recuperación (por ejemplo, ABCD-EF23). '
+              '<a href="/login">Volver</a>.</p></form>')
+    return fill(read_template("recuperar.html"), contenido='<div class="contenedor analisis">' + cuerpo + "</div>").replace(
+        "<title>Recuperar contraseña · INTIVISION</title>", "<title>Verificación en 2 pasos · INTIVISION</title>", 1)
+
+
+def render_dospasos(user, e, dispositivos, notice=None, preparacion=None, codigos=None) -> str:
+    partes = []
+    if codigos:
+        lista = "".join(f"<li><code>{esc(c)}</code></li>" for c in codigos)
+        partes.append('<div class="visibilidad"><p class="visibilidad__texto"><strong>Tus códigos de recuperación. Guárdalos ahora: no se '
+                      'volverán a mostrar.</strong> Cada uno sirve una sola vez para entrar si pierdes tu teléfono. Anótalos en papel o '
+                      'guárdalos en un gestor de contraseñas; no los envíes por chat.</p>'
+                      f'<ul style="columns:2;font-family:monospace">{lista}</ul></div>')
+    if not e["configurado"]:
+        partes.append('<p class="analisis__descripcion">La verificación en 2 pasos aún no está configurada en el servidor. '
+                      'Avísale a soporte (falta MFA_CLAVE).</p>')
+    elif e["activa"]:
+        partes.append(f'<p class="analisis__descripcion">Estado: <strong>activa</strong> desde el {suscripciones_fecha(e["totp_enabled_at"])}. '
+                      f'Te quedan {e["codigos"]} códigos de recuperación.</p>'
+                      '<form method="post" action="/cuenta/2fa/codigos" class="form-columna">'
+                      + campo_codigo(user, "codigo-regenerar-codigos", "Código de tu app, para generar códigos nuevos")
+                      + '<div><button class="btn btn--texto" type="submit">Generar códigos de recuperación nuevos</button></div></form>')
+        filas = "".join(
+            f'<tr><td>{esc(d["label"])}</td><td>{suscripciones_fecha(d["created_at"])}</td><td>{suscripciones_fecha(d["expires_at"])}</td>'
+            f'<td>{suscripciones_fecha(d["last_used_at"]) if d["last_used_at"] else "—"}</td>'
+            f'<td><form method="post" action="/cuenta/2fa/dispositivos/{esc(d["id"])}/quitar"><button class="btn btn--texto" type="submit">Quitar</button></form></td></tr>'
+            for d in dispositivos)
+        partes.append('<h2 class="historial__titulo"><span class="pixel">Dispositivos de confianza</span></h2>'
+                      + ('<div class="tabla-personas__envoltura"><table class="tabla-personas"><thead><tr><th>Dispositivo</th><th>Desde</th>'
+                         '<th>Vence</th><th>Último uso</th><th></th></tr></thead><tbody>' + filas + '</tbody></table></div>'
+                         '<form method="post" action="/cuenta/2fa/dispositivos/todos/quitar"><button class="btn btn--texto" type="submit">'
+                         'Quitar todos</button></form>' if filas else
+                         '<p class="analisis__descripcion">Ninguno. Al entrar puedes marcar «Recordar este dispositivo 30 días».</p>'))
+        if user.get("role") == "community_admin":
+            aviso_admin = ('<p class="analisis__descripcion">Como administración la verificación es obligatoria: si la desactivas, '
+                           'tendrás que activarla de nuevo para seguir administrando.</p>')
+        else:
+            aviso_admin = ""
+        partes.append('<h2 class="historial__titulo"><span class="pixel">Desactivar</span></h2>' + aviso_admin
+                      + '<form method="post" action="/cuenta/2fa/desactivar" class="form-columna">'
+                      '<label for="clave-desactivar">Tu contraseña</label><input id="clave-desactivar" name="clave" type="password" '
+                      'autocomplete="current-password" maxlength="1024" required>'
+                      '<label for="codigo-desactivar">Código de tu app o un código de recuperación</label>'
+                      '<input id="codigo-desactivar" name="codigo" autocomplete="one-time-code" maxlength="9" required>'
+                      '<div><button class="btn btn--peligro" type="submit">Desactivar la verificación en 2 pasos</button></div></form>')
+    elif preparacion:
+        partes.append('<ol class="analisis__descripcion">'
+                      '<li>En Microsoft Authenticator (u otra app), toca <strong>+</strong> y elige <strong>Otra cuenta (Google, Facebook, etc.)</strong>.</li>'
+                      '<li>Escanea este código QR.</li>'
+                      '<li>Escribe abajo el código de 6 dígitos que muestra la app.</li></ol>'
+                      f'<div style="background:#fff;display:inline-block;padding:8px">{preparacion["qr"]}</div>'
+                      f'<p class="analisis__descripcion">¿No puedes escanear? Escribe esta clave en la app: <code>{esc(preparacion["secreto"])}</code></p>'
+                      '<form method="post" action="/cuenta/2fa/confirmar" class="form-columna">'
+                      '<label for="codigo-confirmar">Código de la app</label>'
+                      '<input id="codigo-confirmar" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>'
+                      '<div><button class="btn" type="submit">Activar</button></div></form>')
+    else:
+        plazo = (f' Como administración es obligatoria: actívala antes del {suscripciones_fecha(e["mfa_deadline"])}.'
+                 if e["role"] == "community_admin" and e["mfa_deadline"] else "")
+        partes.append('<p class="analisis__descripcion">Estado: <strong>desactivada</strong>. Al entrar te pediremos, además de la contraseña, '
+                      f'un código de tu app autenticadora (Microsoft Authenticator, Google Authenticator u otra).{plazo}</p>'
+                      '<form method="post" action="/cuenta/2fa/iniciar"><button class="btn" type="submit">Activar la verificación en 2 pasos</button></form>')
+    return _pagina(user, "dospasos", "Verificación en 2 pasos", "Protege tu cuenta con un código de tu teléfono.", "".join(partes), notice)
