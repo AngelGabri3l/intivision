@@ -124,6 +124,12 @@ MENU_CSS = """<style id="menu-usuario-css">
 .menu-usuario__panel a:hover, .menu-usuario__salir:hover { background: hsl(var(--muted)); }
 .menu-usuario__panel a[aria-current="page"] { border-left-color: hsl(var(--accent)); font-weight: 700; }
 .menu-usuario__panel form { margin: 0; border-top: 1px solid hsl(var(--border)); margin-top: 4px; padding-top: 4px; }
+.aviso-2fa { border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--muted)); font-size: 12px; padding: 7px 0; }
+.aviso-2fa a { text-decoration: underline; text-underline-offset: 3px; font-weight: 700; }
+/* Los botones con texto largo se parten en dos líneas en vez de salirse de la pantalla del celular. */
+body .btn { max-width: 100%; white-space: normal; text-align: center; overflow-wrap: break-word; }
+/* Más aire: la trama de puntos queda más tenue y menos densa (si el navegador no entiende color-mix, queda la original). */
+.trama { background-image: radial-gradient(circle, color-mix(in srgb, var(--punto) 55%, transparent) 1px, transparent 1px); background-size: 32px 32px; }
 .subpestanas { border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--background)); }
 .subpestanas__fila { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .subpestana { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; font-size: 13px; color: hsl(var(--muted-foreground));

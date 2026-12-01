@@ -124,15 +124,14 @@ def _grupos_menu(user):
     return [g for g in _grupos_de(user) if g["menu"]]
 
 
-def aviso_dos_pasos(user) -> str:
-    """Administración sin verificación en 2 pasos: recordatorio con la fecha límite (si el servidor ya puede activarla)."""
+def aviso_dos_pasos(user, active=None) -> str:
+    """Administración sin verificación en 2 pasos: una línea con la fecha límite (si el servidor ya puede activarla)."""
     from backend import dospasos
-    if user.get("role") != "community_admin" or user.get("mfa_activa") or not user.get("mfa_plazo") or not dospasos.configurado():
+    if (user.get("role") != "community_admin" or user.get("mfa_activa") or not user.get("mfa_plazo") or active == "dospasos"
+            or not dospasos.configurado()):
         return ""
-    fecha = suscripciones_fecha(user["mfa_plazo"])
-    return (f'<div class="contenedor" role="note" style="margin-top:12px;padding:10px 14px;border:2px solid hsl(var(--accent, var(--ring)))">'
-            f'Para administrar la comunidad necesitas la verificación en 2 pasos. Actívala antes del {fecha} en '
-            '<a href="/cuenta/2fa">Mi cuenta</a>.</div>')
+    return ('<div class="aviso-2fa" role="note"><div class="contenedor">Activa tu verificación en 2 pasos antes del '
+            f'{suscripciones_fecha(user["mfa_plazo"])}. <a href="/cuenta/2fa">Activar</a></div></div>')
 
 
 def subpestanas(user, active) -> str:
@@ -180,14 +179,14 @@ def nav(user, active) -> str:
         actual = ' aria-current="page"' if clave == barra else ""
         return f'<a class="pestana" href="{href}"{actual}>{texto}</a>'
     return ('<div class="contenedor cabecera__fila"><div class="marca">'
-            '<span class="marca__nombre pixel">INTIVISION</span><span class="marca__modulo">Guardian</span></div>'
+            '<span class="marca__nombre pixel">INTIVISION</span></div>'
             f'<div class="cabecera__usuario"><a class="boton-sos" href="/sos" title="Pedir ayuda a toda la comunidad">SOS</a>'
             f'{menu_usuario(user, active)}</div></div>'
             '<nav aria-label="Principal" class="cabecera__pestanas"><div class="contenedor cabecera__tabs">'
             + pestana("/cameras", "Cámaras", "camaras") + pestana("/alerts", "Alertas", "alertas")
             + pestana("/comunicados", "Comunicados", "comunicados")
             + admin_links(user, barra)
-            + '</div></nav>' + subpestanas(user, active) + aviso_dos_pasos(user))
+            + '</div></nav>' + subpestanas(user, active) + aviso_dos_pasos(user, active))
 
 
 _ALERT_LABELS = {"error": "Error", "alerta": "Aviso", "ok": "Listo", "info": "Info"}
@@ -327,7 +326,7 @@ def ownership_text(c, user) -> str:
 
 def plan_badge(c) -> str:
     """La marca «Premium» de una cámara (las del plan Base no llevan marca)."""
-    return '<span class="plan plan--premium" title="Clip de video, posibles armas y detección más precisa">Premium</span>' if c.get("premium") else ""
+    return '<span class="plan plan--premium" title="Clip de video, posibles armas blancas (en piloto) y detección más precisa">Premium</span>' if c.get("premium") else ""
 
 
 def camera_card(c, user) -> str:
@@ -640,7 +639,7 @@ def render_alerts(user, channel, configured, recent, notice=None, link=None) -> 
 def _beneficios(p, comunidad=False) -> str:
     if p.get("code") == "premium":
         items = [f"Clip de video de {p.get('clip_seconds') or 20} s en Telegram" if p.get("highlight_clips") else "",
-                 "Detección de posibles armas" if p.get("weapon_detection") else "",
+                 "Detección de posibles armas blancas (en piloto)" if p.get("weapon_detection") else "",
                  "Detección más precisa" if p.get("high_precision") else "",
                  f"Fotos y clips por {p.get('retention_days')} días",
                  "Resumen semanal por Telegram" if p.get("weekly_report") else "",
@@ -831,7 +830,7 @@ def render_comprobante(c) -> str:
 
 def render_plan(user, est, notice=None) -> str:
     return fill(read_template("plan.html"), nav=nav(user, "plan"),
-                descripcion="Tu plan, lo que incluye y tus pagos. El Plan Premium suma clip de video, posibles armas y más.",
+                descripcion="Tu plan, lo que incluye y tus pagos. El Plan Premium suma clip de video, posibles armas blancas (en piloto) y más.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", estado=plan_estado(est), planes=plan_tarjetas(est),
                 pagos=plan_pagos(est), baja=plan_baja(est))
 
@@ -1117,7 +1116,7 @@ def render_sos(user, evento=None, notice=None) -> str:
               '<div><button class="btn btn--peligro boton-sos--grande" type="submit">🚨 Enviar SOS a toda la comunidad</button></div>'
               '<p class="analisis__descripcion">Llega a la vez por Telegram a todos tus vecinos, al vigilante y a la administración, y queda '
               'en «Comunicados». Úsalo solo en una emergencia. Si corre peligro una vida, llama también al 105.</p></form>')
-    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>SOS · INTIVISION</title>"),
+    return fill(_plantilla_con_titulo("SOS vecinal"),
                 nav=nav(user, "sos"), descripcion="Pide ayuda a toda tu comunidad.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=cuerpo, secciones="")
 
@@ -1252,7 +1251,7 @@ def render_modos(user, casa, comun, notice=None) -> str:
         partes.append(f'<p class="analisis__descripcion">Zonas comunes: modo {modos.NOMBRE[comun["mode"]]} hasta el {esc(modos.hora_lima(comun["ends_at"]))}.</p>')
     cuerpo = "".join(partes) + ('<p class="analisis__descripcion">Las posturas (caída, manos arriba, trepar) y las armas siempre avisan, en '
                                 'cualquier modo. Cada modo vence solo. Tu modo no se comparte con nadie. También por Telegram: /modo</p>')
-    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>Modo de la casa · INTIVISION</title>"),
+    return fill(_plantilla_con_titulo("Modo de la casa"),
                 nav=nav(user, "modos"), descripcion="Dile al sistema lo que pasa en casa para que avise mejor.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=cuerpo, secciones="")
 
@@ -1302,7 +1301,7 @@ def render_aliadas(user, conf, cercanas, vinculos, notice=None) -> str:
                  + (_seccion("aliadas-recibidas", "Solicitudes recibidas", recibidas) if recibidas else "")
                  + (_seccion("aliadas-enviadas", "Solicitudes enviadas", enviadas) if enviadas else "")
                  + _seccion("aliadas-activas", "Tus cuadras aliadas", (aliadas or '<p class="analisis__descripcion">Todavía no tienes aliadas.</p>') + aviso))
-    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", "<title>Cuadras aliadas · INTIVISION</title>"),
+    return fill(_plantilla_con_titulo("Cuadras aliadas"),
                 nav=nav(user, "aliadas"), descripcion="Coopera con las cuadras vecinas: ambas aceptan la alianza y cada aviso lo decide una persona.",
                 aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="", invitar=config, secciones=secciones)
 
@@ -1356,8 +1355,19 @@ def _enlaces_legales() -> str:
             '<a href="/terminos" target="_blank" rel="noopener">Términos y Condiciones</a>')
 
 
+def _plantilla_con_titulo(titulo: str) -> str:
+    """
+    La plantilla de Comunicados la reutilizan otras pantallas: hay que cambiar el título de la pestaña Y el encabezado visible
+    (antes solo se cambiaba el primero y todas mostraban «Comunicados»).
+    """
+    return (read_template("comunicados.html")
+            .replace("<title>Comunicados · INTIVISION</title>", f"<title>{esc(titulo)} · INTIVISION</title>")
+            .replace('aria-labelledby="titulo-comunicados"', 'aria-labelledby="titulo-pagina"')
+            .replace('id="titulo-comunicados">Comunicados</h1>', f'id="titulo-pagina">{esc(titulo)}</h1>'))
+
+
 def _pagina(user, activo, titulo, descripcion, cuerpo, notice=None, secciones="") -> str:
-    return fill(read_template("comunicados.html").replace("<title>Comunicados · INTIVISION</title>", f"<title>{titulo} · INTIVISION</title>"),
+    return fill(_plantilla_con_titulo(titulo),
                 nav=nav(user, activo), descripcion=descripcion, aviso=alert_block(notice[1], notice[0]) if notice else "", enlace="",
                 invitar=cuerpo, secciones=secciones)
 
@@ -1367,7 +1377,7 @@ def render_bienvenida(user, e, telegram) -> str:
     activa = e["status"] == "activa"
 
     def paso(hecho, titulo, texto, enlace=None, etiqueta=None):
-        marca = "✅" if hecho else "⬜"
+        marca = "✓" if hecho else "○"
         boton = f' <a class="btn btn--texto" href="{enlace}">{etiqueta}</a>' if enlace and not hecho else ""
         return f'<p class="analisis__descripcion">{marca} <strong>{titulo}</strong>: {texto}{boton}</p>'
     cuerpo = (f'<p class="analisis__descripcion">«{esc(e["name"])}» · {comunidades.TIPOS.get(e["kind"], "Cuadra")} en {esc(e["distrito"] or "")}.</p>'
