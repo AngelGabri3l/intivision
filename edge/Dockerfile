@@ -5,7 +5,7 @@
 # Con el motor de detección (por defecto) la imagen es GRANDE: lleva PyTorch, ultralytics y los pesos de YOLO.
 # Para una imagen liviana, que solo lee cámaras y envía el inventario, sin detección:
 #   docker compose build --build-arg MOTOR=0          (o MOTOR=0 en edge/.env)
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ARG MOTOR=1
 
