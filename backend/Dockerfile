@@ -1,6 +1,6 @@
 # Backend GUARDIAN (FastAPI). Se construye desde la RAÍZ del proyecto:
 #   docker build -f backend/Dockerfile -t guardian-backend .
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg libglib2.0-0 && rm -rf /var/lib/apt/lists/*
